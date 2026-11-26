@@ -3309,6 +3309,10 @@ void CBasePlayer::SelectItem(const char* pstr)
 			break;
 	}
 
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, "[sel] pstr=%s found=%d active=%s\n", pstr, pItem ? 1 : 0,
+			m_pActiveItem ? STRING(m_pActiveItem->pev->classname) : "none");
+
 	if (!pItem)
 		return;
 

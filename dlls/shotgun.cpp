@@ -88,10 +88,33 @@ bool CShotgun::GetItemInfo(ItemInfo* p)
 
 
 
+// Retail gunman.dll 0x10096180/0x10096200: MESSAGE_BEGIN(MSG_ONE, gmsgSliderX)
+// mit WRITE_BYTE(0x14)/WRITE_BYTE(m_iSlidePos.x) und WRITE_BYTE(0x20)/
+// WRITE_BYTE(m_iNumShells). 0x14 ist die Weapon-ID von cust_1ShotgunSpread,
+// 0x20 die von cust_2ShotgunShells; der Client legt die Werte damit pro
+// Eintrag ab (client.dll FUN_10023780, Feld +0x130) und baut daraus beim
+// Auswaehlen "cust_<Option><Wert>" (FUN_10025850).
+void CShotgun::SendSliderValues()
+{
+	if (!m_pPlayer)
+		return;
+
+	MESSAGE_BEGIN(MSG_ONE, gmsgSliderX, nullptr, m_pPlayer->pev);
+	WRITE_BYTE(0x14);				   // cust_1ShotgunSpread
+	WRITE_BYTE((int)m_iSlidePos.x); // Streuungsprofil 1..4
+	MESSAGE_END();
+
+	MESSAGE_BEGIN(MSG_ONE, gmsgSliderX, nullptr, m_pPlayer->pev);
+	WRITE_BYTE(0x20);		   // cust_2ShotgunShells
+	WRITE_BYTE(m_iNumShells); // Schalen 1..4
+	MESSAGE_END();
+}
+
 bool CShotgun::Deploy()
 {
 	// Retail CShotgun::Deploy passes animation index 0 to the common deploy helper.
 	// In v_shotgun.mdl sequence 0 is "draw"; SHOTGUN_DRAW is the stock-HL index 6.
+	SendSliderValues();
 	return DefaultDeploy("models/v_shotgun.mdl", "models/p_shotgun.mdl", 0, "shotgun");
 }
 
@@ -127,6 +150,10 @@ void CShotgun::ApplyCustomSetting(char option, int value)
 		case 4: m_iSlidePos.y = 13; break;
 		}
 	}
+
+	// Client ueber den neuen Reglerstand informieren, damit er beim naechsten
+	// Auswaehlen den richtigen Wert mitschickt (Retail SliderX).
+	SendSliderValues();
 
 	const float flTime = UTIL_WeaponTimeBase();
 	if (m_flNextCustomize < flTime)
@@ -198,6 +225,15 @@ void CShotgun::PrimaryAttack()
 		}
 	}
 	m_iSlidePos.y = (float)iPellets;
+
+	// Diagnose (gm_info): Pelletzahl/Streuung je Schuss, um die Werte aus dem
+	// Custom-Kommando im Spiel zu belegen statt nur im Code zu lesen.
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+	{
+		ALERT(at_console, "[srv] shotgun shot shells=%d pellets=%d spread=%.5f profile=%d ammo=%d\n",
+			m_iNumShells, iPellets, m_vecSpread.x, (int)m_iSlidePos.x,
+			m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType]);
+	}
 
 	m_pPlayer->m_iWeaponVolume = LOUD_GUN_VOLUME;
 	m_pPlayer->m_iWeaponFlash = NORMAL_GUN_FLASH;

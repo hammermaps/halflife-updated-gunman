@@ -680,6 +680,10 @@ void ClientCommand(edict_t* pEntity)
 	}
 	else if (FStrEq(pcmd, "custupdate")) // "+custom" (MOUSE2, "Customize weapon")
 	{
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, "[srv] custupdate type=%d value=%d weapon=%s\n",
+				player->m_iCustomizeType, player->m_iCustomizeValue,
+				player->m_pActiveItem ? player->m_pActiveItem->pszName() : "none");
 		player->PlayerCustomization();
 	}
 	else if (((pstr = strstr(pcmd, "cust_")) != NULL) && (pstr == pcmd))

@@ -752,6 +752,10 @@ public:
 	void ApplyCustomSetting(char option, int value) override;
 	void WeaponIdle() override;
 	void ItemPostFrame() override;
+
+	// Retail sendet bei Deploy und nach jeder Customization-Aenderung zwei
+	// SliderX-Nachrichten (Regler = Cust-Item-Weapon-ID, Wert = Reglerstand).
+	void SendSliderValues();
 	Vector m_vecSpread;
 	Vector m_iSlidePos;
 	int m_iNumShells;

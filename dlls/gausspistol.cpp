@@ -486,6 +486,13 @@ void CGaussPistol::Holster()
 // Retail @0x10090500 (Vtable-Slot 68): Modus setzen; Sniper (4) nur mit dem Item cust_2GaussPistolSniper.
 void CGaussPistol::ApplyCustomSetting(char option, int value)
 {
+	// Der Client schickt beim Bestaetigen zuerst den vollen Klassennamen
+	// ("cust_1GaussPistolFireType"); dessen Wertanteil ist Text, atoi() ergibt 0.
+	// Nur 1..4 sind gueltige Modi — 0 wuerde den Regler auf 0 zuruecksetzen und
+	// den Client mit SliderX 0 fuettern (Nutzerbefund 2026-11-15).
+	if (value < 1 || value > 4)
+		return;
+
 	if (value == 4 && !m_fHaveSniper)
 	{
 		for (int i = 0; i < MAX_ITEM_TYPES && !m_fHaveSniper; i++)
@@ -505,6 +512,12 @@ void CGaussPistol::ApplyCustomSetting(char option, int value)
 
 	m_iFireMode = value;
 	m_iSlider = value;
+
+	// Client ueber den neuen Reglerstand informieren. Ohne dieses SliderX
+	// behaelt der Client den alten Wert und schickt beim naechsten Auswaehlen
+	// wieder denselben Modus - der Wechsel wirkt dann nicht (Nutzerbefund
+	// 2026-11-15: "die neue Anzeige aendert sich nicht").
+	SendSlider();
 }
 
 // Retail @0x10090700: Zoom abbrechen
