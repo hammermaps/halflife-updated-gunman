@@ -112,34 +112,94 @@ bool CHudBattery::Draw(float flTime)
 	ScaleColors(r, g, b, a);
 
 	bool bLargeHud = ScreenWidth >= 641 && (m_pCvarSmallHud == nullptr || m_pCvarSmallHud->value == 0);
-	const int x = bLargeHud ? 164 : 35;
-	const int y = ScreenHeight - 77;
+	// Die Zahl gehoert in das untere Kaestchen des Panels und rechtsbuendig
+	// unter die Health-Zahl. Der "100"-Sprite der Health endet bei x=201
+	// (x=161, Breite 40). DrawHudNumber setzt bei 3 Ziffern die Einerstelle
+	// auf x + 2*Ziffernbreite; damit die Zahl rechts bei 201 endet, wird x um
+	// die Gesamtbreite (3 Ziffern) zurueckgerechnet. Fuer Armor 0 landete die
+	// Ziffer vorher bei x=208 (ausserhalb des Kaestchens).
+	const int iDigitWidth = gHUD.GetSpriteRect(gHUD.GetSpriteIndex("number_0")).right - gHUD.GetSpriteRect(gHUD.GetSpriteIndex("number_0")).left;
+	// Rechte Kante wie die Health-Zahl: grosses HUD endet der "100"-Sprite
+	// bei x=161 Breite 40 -> 201; kleines HUD endet bei 35 + 3 Ziffern.
+	const int iRightEdge = (bLargeHud ? (161 + 40) : (35 + 3 * iDigitWidth)) + 1; // 2 px zurueck nach links (Nutzerkorrektur)
+	const int x = iRightEdge - gHUD.GetHudNumberWidth(V_min(100, m_iBat), 3, DHN_3DIGITS);
+	const int y = ScreenHeight - 54; // 1 px tiefer (Nutzerkorrektur)
 
-	// Zahl 0..100
-	gHUD.DrawHudNumber(x, y, DHN_3DIGITS | DHN_DRAWZERO, V_min(100, m_iBat), r, g, b);
+	// Zahl 0..100 — gleiche Schrift/Groesse wie die Health-Zahl: ueber 99
+	// dasselbe "number_10"-Sprite (Vorgabe Health), sonst die normalen
+	// Ziffern. Farbe bleibt Gruen.
+	const int iArmor = V_min(100, m_iBat);
+	// 100: eigener Sprite "number_10" (42x32) — drei Grossziffern waeren
+	// 54 px breit und passen nicht in das Kaestchen (Nutzerbefund).
+	const int iNum10 = gHUD.GetSpriteIndex("number_10");
+	if (iArmor > 99 && iNum10 >= 0 && bLargeHud)
+	{
+		const Rect& rc10 = gHUD.GetSpriteRect(iNum10);
+		SPR_Set(gHUD.GetSprite(iNum10), r, g, b);
+		SPR_DrawAdditive(0, iRightEdge - (rc10.right - rc10.left), ScreenHeight - 64, &rc10);
+	}
+	else
+	{
+		// Ziffern in Health-Groesse (32 px, Sprite "numbers"), rechtsbuendig
+		// an derselben Kante. Die kleinen 20x24-Ziffern wirkten neben der
+		// Health-Zahl zu klein (Nutzerbefund 2026-11-21).
+		const int iBigW = 18;
+		const int iBigY = ScreenHeight - 64; // 1 px tiefer (Nutzerkorrektur)
+		char szNum[8];
+		snprintf(szNum, sizeof(szNum), "%d", iArmor);
+		const int iLen = (int)strlen(szNum);
+		int xd = iRightEdge - iLen * iBigW;
+		bool bBigOk = bLargeHud;
+		for (int i = 0; i < iLen && bBigOk; ++i)
+		{
+			char szName[24];
+			snprintf(szName, sizeof(szName), "number_big_%d", szNum[i] - '0');
+			if (gHUD.GetSpriteIndex(szName) < 0)
+				bBigOk = false;
+		}
 
-	// Balken direkt unter der Health-Zahl: armor.spr ist ein horizontaler
-	// Farbverlauf (rot -> gruen, linke 96x25 des 128x32-Sprites). Retail
-	// (0x100272b7-0x100272f7) kuerzt das Rechteck-Feld an +0x0c; in
-	// HL1-wrect_t ({left,right,top,bottom}) ist das der rechte Rand:
-	// right = clamp(armor, 1, 96). Der Balken waechst also von links nach
-	// rechts, die Farbe laeuft mit.
+		if (bBigOk)
+		{
+			for (int i = 0; i < iLen; ++i)
+			{
+				char szName[24];
+				snprintf(szName, sizeof(szName), "number_big_%d", szNum[i] - '0');
+				const int idx = gHUD.GetSpriteIndex(szName);
+				SPR_Set(gHUD.GetSprite(idx), r, g, b);
+				SPR_DrawAdditive(0, xd + i * iBigW, iBigY, &gHUD.GetSpriteRect(idx));
+			}
+		}
+		else
+			gHUD.DrawHudNumber(x, y, DHN_3DIGITS | DHN_DRAWZERO, iArmor, r, g, b);
+	}
+
+	return true;
+}
+
+void CHudBattery::DrawArmorBar(bool bLargeHud)
+{
+	(void)bLargeHud;
+	// Balken im Gehaeuse oben links. Retail (0x10027180-0x10027304, siehe
+	// findings/client/hud_abgleich_2026-11-05.md): armor_graph (hud.txt,
+	// Rect 0,0,96,25) liegt bei (27, ScreenHeight-112); Retail kuerzt das
+	// Rechteckfeld an +0x0c, in HL1-wrect_t ({left,right,top,bottom}) ist das
+	// der rechte Rand: right = clamp(armor, 1, 96).
+	//
+	// Frueher lag der Balken auf Nutzerwunsch unter der Health-Zahl
+	// (y = ScreenHeight-58). Dort lief er quer durch die Armor-Ziffern und
+	// ueber den Panelrand hinaus (Screenshot out/run/hud_custom640) — deshalb
+	// zurueck auf die Retail-Position.
 	if (m_HUD_armor_graph >= 0)
 	{
 		Rect rc = gHUD.GetSpriteRect(m_HUD_armor_graph);
 		const int iFullWidth = rc.right - rc.left;
 		const int iArmor = V_min(100, V_max(0, m_iBat));
 
-		rc.right = rc.left + (iFullWidth * iArmor) / 100;
-		// Flacher Balken, damit er nicht in die Health-Ziffern laeuft
-		rc.bottom = rc.top + 10;
+		// Retail: right = clamp(armor, 1, 96) — mindestens ein Pixel.
+		const int iWidth = V_max(1, (iFullWidth * iArmor) / 100);
+		rc.right = rc.left + iWidth;
 
-		if (rc.right > rc.left)
-		{
-			SPR_Set(gHUD.GetSprite(m_HUD_armor_graph), 255, 255, 255);
-			SPR_DrawAdditive(0, x, ScreenHeight - 58, &rc);
-		}
+		SPR_Set(gHUD.GetSprite(m_HUD_armor_graph), 255, 255, 255);
+		SPR_DrawAdditive(0, 27, ScreenHeight - 112, &rc);
 	}
-
-	return true;
 }

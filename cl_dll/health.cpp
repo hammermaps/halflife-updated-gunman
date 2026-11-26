@@ -221,6 +221,8 @@ void CHudHealth::DrawPulseGraph()
 	trailing.left = split != trailing.right ? split : trailing.right - 1;
 
 	SPR_Set(gHUD.GetSprite(m_HUD_health_pulse), 255, 255, 255);
+	// y=H-74 ist der Retail-Stand; ein Test mit H-66 (mittig) wurde vom
+	// Nutzer verworfen (2026-11-21) und wieder zurueckgenommen.
 	const int y = ScreenHeight - 74;
 	// Korrektur 2026-10-30 (Retail frisch dekompiliert, client.dll
 	// 0x10029400, Aufrufe @0x100296xx): das RECHTE Teilstueck [split,right)
@@ -238,12 +240,37 @@ void CHudHealth::DrawPulseGraph()
 		return;
 	}
 
-	int steps = static_cast<int>((now - m_flPulseTime) * 50.0);
-	while (steps-- > 0)
+	// Abweichung (Nutzerwunsch 2026-11-21): Die EKG-Linie laeuft mit
+	// sinkender Gesundheit schneller; bei 0 steht sie still und zeigt das
+	// flache Frame 4 (-----). Retail scrollt dagegen zeitbasiert mit fester
+	// Rate (findings/client/client_dll_kickoff.md, FUN_10029400).
+	if (m_iHealth <= 0)
 	{
 		m_flPulseTime = now;
-		if (++m_iPulseOffset >= width)
-			m_iPulseOffset = 0;
+		return;
+	}
+
+	// Scrollgeschwindigkeit bleibt konstant (Nutzerkorrektur 2026-11-21:
+	// „nicht schneller"). Mehr Ausschlaege kommen aus den Frames: frame 0 hat
+	// eine Welle, frame 1..3 sind zunehmend gestauchte Wiederholungen, frame 4
+	// ist die flache Linie bei 0 HP (spr-src/hudpulse, neu erzeugt).
+	const float flRate = 30.0f;
+
+	// Diagnose (gm_info): Frame je Health-Stufe einmal ausgeben.
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+	{
+		static int s_iLastHp = -1;
+		if (s_iLastHp != m_iHealth)
+		{
+			s_iLastHp = m_iHealth;
+			gEngfuncs.Con_Printf("[test] pulse hp=%d frame=%d\n", m_iHealth, frame);
+		}
+	}
+	int steps = static_cast<int>((now - m_flPulseTime) * flRate);
+	if (steps > 0)
+	{
+		m_flPulseTime = now;
+		m_iPulseOffset = (m_iPulseOffset + steps) % width;
 	}
 }
 
@@ -279,14 +306,47 @@ bool CHudHealth::Draw(float flTime)
 	const bool hasVGuiHud = VGui_UpdateGunmanHud(true, bLargeHud);
 	const int x = bLargeHud ? 164 : 35;
 	const int y = ScreenHeight - 99;
-	if (m_iHealth > 99)
+	// Groesse/Schrift einheitlich: 100 ueber den Retail-Sprite number_10,
+	// 0..99 ueber die Grossziffern aus sprites/numbers (number_big_*), jeweils
+	// rechtsbuendig an derselben Kante (x=161 + 40 = 201 bei grossem HUD).
+	// Vorher waren 0..99 deutlich kleiner als die "100" (Nutzerbefund
+	// 2026-11-21, gleiche Ursache wie bei der Armor-Zahl).
+	const int iRightEdge = 161 + 40; // nur fuer grosses HUD genutzt
+	const int index = gHUD.GetSpriteIndex("number_10");
+	if (m_iHealth > 99 && index >= 0 && bLargeHud)
 	{
-		const int index = gHUD.GetSpriteIndex("number_10");
-		if (index >= 0)
+		SPR_Set(gHUD.GetSprite(index), r, g, b);
+		SPR_DrawAdditive(0, iRightEdge - (gHUD.GetSpriteRect(index).right - gHUD.GetSpriteRect(index).left), y, &gHUD.GetSpriteRect(index));
+	}
+	else if (bLargeHud)
+	{
+		const int iBigW = 18;
+		char szNum[8];
+		snprintf(szNum, sizeof(szNum), "%d", V_min(99, m_iHealth));
+		const int iLen = (int)strlen(szNum);
+		int xd = iRightEdge - iLen * iBigW;
+		bool bBigOk = true;
+		for (int i = 0; i < iLen && bBigOk; ++i)
 		{
-			SPR_Set(gHUD.GetSprite(index), r, g, b);
-			SPR_DrawAdditive(0, x - 3, y, &gHUD.GetSpriteRect(index));
+			char szName[24];
+			snprintf(szName, sizeof(szName), "number_big_%d", szNum[i] - '0');
+			if (gHUD.GetSpriteIndex(szName) < 0)
+				bBigOk = false;
 		}
+
+		if (bBigOk)
+		{
+			for (int i = 0; i < iLen; ++i)
+			{
+				char szName[24];
+				snprintf(szName, sizeof(szName), "number_big_%d", szNum[i] - '0');
+				const int idx = gHUD.GetSpriteIndex(szName);
+				SPR_Set(gHUD.GetSprite(idx), r, g, b);
+				SPR_DrawAdditive(0, xd + i * iBigW, y, &gHUD.GetSpriteRect(idx));
+			}
+		}
+		else
+			gHUD.DrawHudNumber(x, y, DHN_3DIGITS, m_iHealth, r, g, b);
 	}
 	else
 		gHUD.DrawHudNumber(x, y, DHN_3DIGITS, m_iHealth, r, g, b);
@@ -297,6 +357,11 @@ bool CHudHealth::Draw(float flTime)
 	// Retail's VGUI casing is painted over the HUD primitives and masks the
 	// deliberately wrapped pulse segments.  Preserve that ordering when the
 	// Xash3D sprite fallback is used.
+	// Balken VOR dem Blechpanel: das Panel hat eine Aussparung
+	// (SPR_DrawHoles) und muss die Vorlage im Vordergrund zeigen, sonst
+	// ueberlagert der farbige Armor-Balken die HUD-Grafik (Nutzerbefund).
+	gHUD.m_Battery.DrawArmorBar(bLargeHud);
+
 	if (!hasVGuiHud)
 		DrawMetalHudFallback(bLargeHud);
 
