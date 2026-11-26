@@ -106,6 +106,9 @@ public:
 	void Think() override;
 	void Reset() override;
 	bool DrawWList(float flTime);
+	// Waffen-Custom-Panel oben links (Retail FUN_10026440): Stufen-Labels
+	// (pulse/charge/rapid/sniper) plus Schieber; derzeit nur Gauss belegt.
+	void DrawCustomizationPanel();
 	bool MsgFunc_CurWeapon(const char* pszName, int iSize, void* pbuf);
 	bool MsgFunc_WeaponList(const char* pszName, int iSize, void* pbuf);
 	bool MsgFunc_AmmoX(const char* pszName, int iSize, void* pbuf);
@@ -390,6 +393,9 @@ public:
 	bool VidInit() override;
 	bool Draw(float flTime) override;
 	bool MsgFunc_Battery(const char* pszName, int iSize, void* pbuf);
+	// Balken separat zeichnen: muss VOR dem Blechpanel laufen, damit das
+	// Panel (SPR_DrawHoles) die Vorlage im Vordergrund zeigt.
+	void DrawArmorBar(bool bLargeHud);
 
 private:
 	HSPRITE m_hSprite1;

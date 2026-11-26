@@ -101,6 +101,8 @@ int __MsgFunc_SliderX(const char* pszName, int iSize, void* pbuf)
 	const int iValue = READ_BYTE();
 	if (iSlider >= 0 && iSlider < 48)
 		g_rgSliderValues[iSlider] = iValue;
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		gEngfuncs.Con_Printf("[test] slider id=%d value=%d\n", iSlider, iValue);
 	return 1;
 }
 
@@ -555,6 +557,16 @@ void CHud::VidInit()
 	}
 
 	// assumption: number_1, number_2, etc, are all listed and loaded sequentially
+	if (CVAR_GET_FLOAT("gm_info") != 0.0f)
+	{
+		gEngfuncs.Con_Printf("[dbg] hud.txt: alle=%d res=%d\n", m_iSpriteCountAllRes, m_iSpriteCount);
+		for (int i = 0; i < m_iSpriteCount; i++)
+		{
+			if (i >= 105)
+				gEngfuncs.Con_Printf("[dbg]   #%d %s\n", i, &m_rgszSpriteNames[i * MAX_SPRITE_NAME_LENGTH]);
+		}
+	}
+
 	m_HUD_number_0 = GetSpriteIndex("number_0");
 
 	m_iFontHeight = m_rgrcRects[m_HUD_number_0].bottom - m_rgrcRects[m_HUD_number_0].top;
