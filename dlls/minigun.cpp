@@ -94,6 +94,8 @@ public:
 
 private:
 	void SpinDown();
+	void SpinUp();
+	void SecondaryAttack() override;
 	void AmmoHudUpdate();
 
 	bool m_bSpinning = false;
@@ -103,6 +105,7 @@ private:
 	float m_flTimeStartOverheating = 0;
 	float m_flNextTempChangeTime = 0;
 	float m_flNextTempDrop = 0;
+	float m_flSpinKeepUntil = 0; // Lauf bleibt bis dahin in Rotation
 	bool m_bWaterCooled = false;
 	int m_iLastHudHeat = -1;
 
@@ -194,6 +197,7 @@ void CMinigun::SpinDown()
 		SendWeaponAnim(5);
 		m_bSpinning = false;
 	}
+	m_iSpinState = 0;
 }
 
 void CMinigun::AmmoHudUpdate()
@@ -323,6 +327,41 @@ void CMinigun::PrimaryAttack()
 		SpinDown();
 }
 
+void CMinigun::SpinUp()
+{
+	m_iSpinState = 1;
+	// Latch: der Lauf bleibt mindestens 2 s in Rotation, auch wenn der
+	// Client den Tastenzustand nicht durchreicht.
+	m_flSpinKeepUntil = UTIL_WeaponTimeBase() + 2.0f;
+	if (!m_bSpinning)
+	{
+		m_bSpinning = true;
+		EMIT_SOUND_DYN(m_pPlayer->edict(), CHAN_WEAPON, "weapons/MechaSpinUp.wav", 1.0, ATTN_NORM, 0, 100);
+	}
+	// "spinup" (Index 3, 31 Frames @15 fps) dreht den Lauf hoch; danach laeuft
+	// "fireloop" (Index 4, 45 fps) als Dauerrotation.
+	SendWeaponAnim(3);
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 31.0f / 15.0f;
+}
+
+void CMinigun::SecondaryAttack()
+{
+	// Sekundaerfeuer = Lauf anwerfen (Retail: Spin-Zustandsautomat). Solange
+	// die Taste haelt, bleibt der Lauf in Rotation (WeaponIdle haelt das).
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, "[mini] SecondaryAttack overheating=%d spin=%d\n", m_iOverheating, m_iSpinState);
+
+	if (m_iOverheating != 0)
+		return;
+
+	if (m_iSpinState != 1)
+		SpinUp();
+	else
+		m_flSpinKeepUntil = UTIL_WeaponTimeBase() + 2.0f;
+
+	m_flNextSecondaryAttack = UTIL_WeaponTimeBase() + 0.3f;
+}
+
 void CMinigun::WeaponIdle()
 {
 	const float flNow = UTIL_WeaponTimeBase();
@@ -346,6 +385,23 @@ void CMinigun::WeaponIdle()
 		m_flTimeWeaponIdle = flNow + 0.1f;
 		AmmoHudUpdate();
 		return;
+	}
+
+	// Lauf-Rotation halten, solange Sekundaerfeuer gedrueckt ist.
+	if (m_iSpinState == 1)
+	{
+		if ((m_pPlayer->pev->button & IN_ATTACK2) != 0 || m_flSpinKeepUntil > flNow)
+		{
+			if (m_flTimeWeaponIdle <= flNow)
+			{
+				SendWeaponAnim(4); // fireloop
+				m_flTimeWeaponIdle = flNow + 31.0f / 45.0f;
+			}
+			m_flNextTempDrop = flNow + (m_bWaterCooled ? 0.2f : 0.85f);
+			return;
+		}
+
+		SpinDown();
 	}
 
 	if (m_flNextTempDrop <= flNow)
