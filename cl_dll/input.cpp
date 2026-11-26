@@ -475,6 +475,13 @@ void IN_CustomDown()
 	// schaltet um (CHudAmmo::Think wertet IN_ATTACK aus). Gibt es fuer die
 	// Waffe keine Modifikation, faellt der Aufruf auf den alten
 	// "custupdate"-Serverbefehl zurueck.
+	//
+	// Retail FUN_10024330 schickt "custupdate" als eigenes Serverkommando und
+	// oeffnet erst danach Slot 9 (Reihenfolge im Decompilat belegt). Der
+	// Server-Handler CBasePlayer::PlayerCustomization ist fuer Typ 0-2 ein
+	// dokumentierter No-op, aber der Befehl gehoert zum Retail-Pfad und wird
+	// bei gesetztem Typ 3 wirksam (dlls/player.cpp:4982).
+	ServerCmd("custupdate");
 	gHUD.m_Ammo.OpenCustomSelection();
 }
 void IN_CustomUp() { KeyUp(&in_custom); }

@@ -20,6 +20,7 @@
 
 #include <SDL2/SDL_messagebox.h>
 
+#include <stdio.h>
 #include "hud.h"
 #include "cl_util.h"
 #include "netadr.h"
@@ -340,7 +341,36 @@ void DLLEXPORT HUD_Frame(double time)
 			s_bCustomCvar = true;
 		}
 
-		if (gEngfuncs.pfnGetCvarFloat("gm_test_custom") >= 2.0f)
+		if (gEngfuncs.pfnGetCvarFloat("gm_test_custom") >= 3.0f)
+		{
+			// Moduswechsel-Test: Menue oeffnen, dann mit "invnext" (Retail-Taste
+			// fuer "naechster Modus") weiterzaehlen. Jede Stufe wird geloggt.
+			if (s_iCustomTimer < s_iTestFrame)
+			{
+				if (s_iCustomStep == 0)
+				{
+					gEngfuncs.pfnClientCmd("+custom\n");
+					gEngfuncs.Con_Printf("[test] custom open for cycle test (frame %d)\n", s_iTestFrame);
+					s_iCustomStep = 1;
+					s_iCustomTimer = s_iTestFrame + 20;
+				}
+				else if (s_iCustomStep <= 4)
+				{
+					gEngfuncs.pfnClientCmd("invnext\n");
+					gEngfuncs.pfnClientCmd("screenshot\n");
+					gEngfuncs.Con_Printf("[test] invnext %d (frame %d)\n", s_iCustomStep, s_iTestFrame);
+					s_iCustomStep++;
+					s_iCustomTimer = s_iTestFrame + 40;
+				}
+				else
+				{
+					gEngfuncs.pfnClientCmd("-custom\n");
+					s_iCustomStep++;
+					s_iCustomTimer = s_iTestFrame + 120;
+				}
+			}
+		}
+		else if (gEngfuncs.pfnGetCvarFloat("gm_test_custom") >= 2.0f)
 		{
 			// Diagnosemodus: Menue offen halten, damit ein Screenshot die
 			// Darstellung belegt. Mehrfachversuche, weil +custom im ersten
@@ -371,7 +401,61 @@ void DLLEXPORT HUD_Frame(double time)
 		}
 	}
 
+	// Testtreiber: `gm_test_wpn <name>` waehlt eine Waffe erst im Client-Frame
+	// aus (Kommandozeilen-Befehle laufen vor dem Map-Load, dann ist das
+	// Inventar noch leer und der Server ignoriert SelectItem).
+	{
+		static bool s_bWpnCvar = false;
+		static int s_iWpnFrame = 0;
+		if (!s_bWpnCvar)
+		{
+			gEngfuncs.pfnRegisterVariable("gm_test_wpn", "", FCVAR_ARCHIVE);
+			s_bWpnCvar = true;
+		}
+
+		cvar_t* pcvWpn = gEngfuncs.pfnGetCvarPointer("gm_test_wpn");
+		const char* pszWpn = pcvWpn ? pcvWpn->string : nullptr;
+		if (pszWpn && pszWpn[0] && s_iWpnFrame == 0)
+			s_iWpnFrame = s_iTestFrame + 60; // erst nach dem Signon
+
+		if (pszWpn && pszWpn[0] && s_iWpnFrame > 0 && s_iTestFrame == s_iWpnFrame)
+		{
+			char szCmd[128];
+			// "use <klasse>" statt "weapon_x": der Server nimmt den Namen als
+			// CMD_ARGV(1) ohne angehaengtes Newline-Zeichen.
+			snprintf(szCmd, sizeof(szCmd), "use %s\n", pszWpn);
+			gEngfuncs.pfnClientCmd(szCmd);
+			gEngfuncs.Con_Printf("[test] gm_test_wpn: %s (frame %d)\n", pszWpn, s_iTestFrame);
+		}
+	}
+
 	const float flTestMode = gEngfuncs.pfnGetCvarFloat("gm_test_fire");
+
+	// Waffenliste offen halten fuer einen Screenshot (`gm_test_list 1`):
+	// `+slot2` kommt auf der Kommandozeile zu frueh (vor dem Map-Load, dann
+	// ist die Waffenliste noch leer) — deshalb regelmaessig aus dem
+	// Client-Frame erneut senden. Kein `-slot2`, damit die Liste sichtbar
+	// bleibt.
+	{
+		static bool s_bListCvar = false;
+		static int s_iListTimer = 0;
+
+		if (!s_bListCvar)
+		{
+			gEngfuncs.pfnRegisterVariable("gm_test_list", "0", FCVAR_ARCHIVE);
+			s_bListCvar = true;
+		}
+
+		if (gEngfuncs.pfnGetCvarFloat("gm_test_list") > 0.0f && s_iListTimer < s_iTestFrame)
+		{
+			// "slot2" (ohne '+') ist der registrierte Client-Befehl; "+slot2"
+			// ist nur eine Tastenbindung und erreicht CHudAmmo nicht.
+			gEngfuncs.pfnClientCmd("slot2\n");
+			s_iListTimer = s_iTestFrame + 40;
+			if (gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f)
+				gEngfuncs.Con_Printf("[test] gm_test_list: slot2 (frame %d)\n", s_iTestFrame);
+		}
+	}
 
 	// Kontrollaufruf fuer den Client-Sprite-Zeichenweg (`gm_test_sprite 1`):
 	// emittiert regelmaessig vier bekannte Sprites (zwei Modelle x zwei
@@ -593,7 +677,11 @@ void DLLEXPORT HUD_Frame(double time)
 	if (s_iTestHold == 0)
 	{
 		if (gEngfuncs.pfnGetCvarFloat("gm_test_attack2") > 0.0f)
+		{
+			// Spin-Modus: Sekundaer- und Primaerfeuer halten (Lauf dreht, Dauerfeuer).
 			gEngfuncs.pfnClientCmd("+attack2\n");
+			gEngfuncs.pfnClientCmd("+attack\n");
+		}
 		else
 			gEngfuncs.pfnClientCmd("+attack\n");
 		gEngfuncs.Con_Printf("[test] press attack (frame %d, mode %.1f)\n", s_iTestFrame, flTestMode);
@@ -620,7 +708,10 @@ void DLLEXPORT HUD_Frame(double time)
 	if (++s_iTestHold >= iTestHoldMax)
 	{
 		if (gEngfuncs.pfnGetCvarFloat("gm_test_attack2") > 0.0f)
+		{
 			gEngfuncs.pfnClientCmd("-attack2\n");
+			gEngfuncs.pfnClientCmd("-attack\n");
+		}
 		else
 			gEngfuncs.pfnClientCmd("-attack\n");
 		// Alternative Waffe fuer den naechsten Durchlauf.
