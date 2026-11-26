@@ -122,10 +122,28 @@ void CTargSpeaker::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE u
 // rustbot.mdl's sole authored attachment is on the head bone, but its runtime
 // position does not line up with the visible blue eye. Place beam visuals at
 // the front of the model at its configured eye height instead.
+// Der Strahl sass zu hoch (Nutzermeldung 2026-11-21): Augenhöhe ist jetzt über
+// gm_rustbot_eye_z einstellbar, Default 32 statt view_ofs 40.
 static Vector RustbotEyePosition(entvars_t* pev)
 {
+	// Retail nimmt den Strahlursprung aus Attachment 0 (FUN_1002d200).
+	// Laufzeitmessung 2026-11-21: Attachment liegt bei origin + ~28.7 in z
+	// und ~30 Einheiten vor dem Koerper — der frueher benutzte Punkt
+	// (24 voraus, 32 hoch) sass dadurch zu hoch und zu weit hinten.
+	Vector vecAttach, vecAttachAngles;
+	CBaseEntity* pEntity = CBaseEntity::Instance(pev);
+	if (pEntity)
+	{
+		static_cast<CBaseAnimating*>(pEntity)->GetAttachment(0, vecAttach, vecAttachAngles);
+		if (vecAttach != Vector(0, 0, 0))
+			return vecAttach;
+	}
+
 	UTIL_MakeVectors(pev->angles);
-	return pev->origin + gpGlobals->v_forward * 24.0f + pev->view_ofs;
+	float flEyeZ = CVAR_GET_FLOAT("gm_rustbot_eye_z");
+	if (flEyeZ <= 0.0f)
+		flEyeZ = 29.0f; // Fallback ≈ Attachment-Hoehe
+	return pev->origin + gpGlobals->v_forward * 24.0f + Vector(0, 0, flEyeZ);
 }
 
 static Task_t tlRustbotRangeAttack[] =
@@ -326,12 +344,16 @@ private:
 	CBeam* m_pBeam = nullptr;
 	CBeam* m_pBeamGlow = nullptr;
 	CSprite* m_pBeamEnd = nullptr;
+	CSprite* m_pEyeGlow = nullptr; // blaues Glühen am Auge während des Strahls
 	bool m_bBorg = true; // Retail +0x2e8; initial Borg schedule until first damage.
 	float m_flLastEnemyVisible = 0;
 	float m_flFrustration = 0; // Retail m_fFrustration; drives beam-charge effects.
 	float m_flChangeFrustration = 0; // Retail m_tChangeFrustration; initialized to gpGlobals->time.
 	float m_flIntel = 0; // Retail m_fIntel; saved as FIELD_TIME, behavior not yet identified.
 	int m_iHeadTurn = 0; // Retail descriptor +0x2cc; Spawn initializes to zero.
+	float m_flLightPhase = 0; // DLight-Pulsphase (Retail +0x130)
+	float m_flLockYaw = 0;	  // Koerper-Yaw beim Beam-Start (waehrend des Angriffs gesperrt)
+	float m_flLockPitch = 0;  // Koerper-Pitch beim Beam-Start
 	bool m_bHeadTurnEngaged = false; // Retail +0x2e4; per-tick target-cone flag.
 	float m_flMeleeAttackSpeedSeed = 0; // Retail +0x2d8; random 0..1 scale for ACT_MELEE_ATTACK1.
 };
@@ -342,6 +364,7 @@ TYPEDESCRIPTION CRustbot::m_SaveData[] =
 		DEFINE_FIELD(CRustbot, m_pBeam, FIELD_CLASSPTR),
 		DEFINE_FIELD(CRustbot, m_pBeamGlow, FIELD_CLASSPTR),
 		DEFINE_FIELD(CRustbot, m_pBeamEnd, FIELD_CLASSPTR),
+		DEFINE_FIELD(CRustbot, m_pEyeGlow, FIELD_CLASSPTR),
 		DEFINE_FIELD(CRustbot, m_flFrustration, FIELD_FLOAT),
 		DEFINE_FIELD(CRustbot, m_flChangeFrustration, FIELD_TIME),
 		DEFINE_FIELD(CRustbot, m_iHeadTurn, FIELD_INTEGER),
@@ -527,6 +550,16 @@ void CRustbot::RunAI()
 
 	if (!IsAlive())
 		return;
+
+	// Waehrend des Augenstrahls darf sich der Koerper nicht weiterdrehen
+	// (Nutzermeldung 2026-11-21): die Basis-KI hat in RunAI bereits gedreht,
+	// deshalb werden Yaw/Pitch auf den Stand vom Beam-Start zurueckgesetzt,
+	// bevor BeamThink die Richtung berechnet.
+	if (m_pBeam)
+	{
+		pev->angles.y = m_flLockYaw;
+		pev->angles.x = m_flLockPitch;
+	}
 	// Retail clears +0x2e4 on every RunAI tick before its head-turn helper.
 	m_bHeadTurnEngaged = false;
 
@@ -541,10 +574,12 @@ void CRustbot::RunAI()
 	// continuous eye-beam update only while ACT_RANGE_ATTACK1 (activity 0x1c)
 	// is active. MonsterThink remains responsible for advancing the sequence
 	// and dispatching the later beam-off animation event.
+	if (m_pBeam)
+		BeamThink(); // Start/Ende muessen auch nach dem Aktivitaetswechsel folgen
+
 	if (m_Activity == ACT_RANGE_ATTACK1)
 	{
 		pev->framerate = 2.5f;
-		BeamThink();
 	}
 	else if (static_cast<int>(m_Activity) == 0x21)
 	{
@@ -614,6 +649,16 @@ void CRustbot::Spawn()
 {
 	Precache();
 
+	// Augenhöhe des Augenstrahls (Retail-Attachment sitzt nicht am sichtbaren
+	// Auge). Default 32; im Spiel mit `gm_rustbot_eye_z <wert>` justierbar.
+	static cvar_t s_cvarRustbotEyeZ = { "gm_rustbot_eye_z", "29", FCVAR_ARCHIVE, 29.0f };
+	static bool s_bEyeCvarRegistered = false;
+	if (!s_bEyeCvarRegistered)
+	{
+		CVAR_REGISTER(&s_cvarRustbotEyeZ); // nur einmal, sonst "is already defined"
+		s_bEyeCvarRegistered = true;
+	}
+
 	SET_MODEL(ENT(pev), "models/rustbot.mdl");
 	UTIL_SetSize(pev, Vector(-32, -32, 0), Vector(32, 32, 64));
 
@@ -648,6 +693,8 @@ void CRustbot::Precache()
 	PrecacheModel("models/rustbotgibs.mdl");
 	PrecacheModel("sprites/xbeam1.spr");
 	PrecacheModel("sprites/rustbeam_end.spr");
+	PrecacheModel("sprites/laserbeam.spr"); // Vorlage Egon-Strahl
+	PrecacheModel("sprites/glow01.spr"); // blaues Augenglühen beim Angriff
 
 	PRECACHE_SOUND("rustbot/pain1.wav");
 	PRECACHE_SOUND("rustbot/pain2.wav");
@@ -658,6 +705,11 @@ void CRustbot::Precache()
 	PRECACHE_SOUND("rustbot/alert1.wav");
 	PRECACHE_SOUND("rustbot/alert2.wav");
 	PRECACHE_SOUND("rustbot/p-up.wav");
+	// Strahl-Sounds aus dem Retail-Ordner (sound/rustbot):
+	// begin beim Einschalten, loop waehrend des Strahls, end beim Abschalten.
+	PRECACHE_SOUND("rustbot/rustbot_turret_begin.wav");
+	PRECACHE_SOUND("rustbot/rustbot_turret_loop.wav");
+	PRECACHE_SOUND("rustbot/rustbot_turret_end.wav");
 	// Retail precacht Plasma1 nicht (Late-Precache-Warnung im Log); der Port
 	// laedt es vorab, weil TASK_RUSTBOT_PLASMA es sicher abspielt.
 	PRECACHE_SOUND("rustbot/Plasma1.wav");
@@ -759,15 +811,28 @@ void CRustbot::BeamOn()
 	m_flFrustration += 2;
 	Vector vecBeamStart = RustbotEyePosition(pev);
 
-	// Retail BeamOn (0x100b87d0) legt zwei xbeam1-Beams an (Objektfelder
-	// +0x2bc/+0x2c0; BeamThink prueft beide) und schreibt danach in das
-	// Skalenfeld (+0x144, in diesem Build = pev->scale = BeamWidth) den Wert
-	// 10.0. Der SDK-Wert 5 war halb so dick - sichtbarer Unterschied.
-	m_pBeam = CBeam::BeamCreate("sprites/xbeam1.spr", 10);
-	m_pBeamGlow = CBeam::BeamCreate("sprites/xbeam1.spr", 10);
-	// Start all three visuals at the head attachment. BeamThink moves the
-	// endpoint to the trace hit on the next AI tick; starting it at pev->origin
-	// briefly made the blue glow appear at the Rustbot's feet/rear.
+	// Koerperhaltung beim Angriff einfrieren.
+	m_flLockYaw = pev->angles.y;
+	m_flLockPitch = pev->angles.x;
+
+	// Diagnose (gm_info): Strahlstart gegen Modell-Attachment 0 vergleichen.
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+	{
+		Vector vecAttach, vecAttachAngles;
+		GetAttachment(0, vecAttach, vecAttachAngles);
+		ALERT(at_console, "[srv] rustbot beam start=(%.1f %.1f %.1f) z=%.1f origin_z=%.1f attach0=(%.1f %.1f %.1f) activity=%d\n",
+			vecBeamStart.x, vecBeamStart.y, vecBeamStart.z,
+			vecBeamStart.z - pev->origin.z, pev->origin.z,
+			vecAttach.x, vecAttach.y, vecAttach.z, (int)m_Activity);
+	}
+
+	// Vorlage ist der Egon-Strahl (CEgon::CreateEffect): ein Kern-Beam mit
+	// Scrollrate und Noise plus ein breiterer Noise-Beam darueber, beide aus
+	// sprites/laserbeam.spr, mit FL_SKIPLOCALHOST und SF_BEAM_TEMPORARY.
+	// Der Retail-Rustbot benutzte xbeam1.spr; das Sprite hat nur einen Frame
+	// und lieferte deshalb nie den bewegten, weichen Strahl des Egons.
+	m_pBeam = CBeam::BeamCreate("sprites/laserbeam.spr", 6);
+	m_pBeamGlow = CBeam::BeamCreate("sprites/laserbeam.spr", 26);
 	m_pBeamEnd = CSprite::SpriteCreate("sprites/rustbeam_end.spr", vecBeamStart, true);
 	if (!m_pBeam || !m_pBeamGlow || !m_pBeamEnd)
 	{
@@ -775,32 +840,64 @@ void CRustbot::BeamOn()
 		return;
 	}
 
-	// Retail builds two point beams and a glowing impact sprite. The second
-	// beam overlays the first. Do not set SF_BEAM_SPARKSTART here: CBeam calls
-	// DoSparks on every beam update, which turns this persistent beam into a
-	// continuous shower.
-	// Clear all beam flags before PointsInit so neither initialization nor a
-	// later engine update can inherit spark behavior from stale entity state.
-	m_pBeam->pev->spawnflags = 0;
-	m_pBeamGlow->pev->spawnflags = 0;
 	m_pBeam->PointsInit(vecBeamStart, vecBeamStart);
-	m_pBeam->SetColor(80, 120, 255);
+	// Duenner, fast weisser Kern; die Verzerrung kommt aus dem Aussenstrahl.
+	m_pBeam->SetColor(210, 230, 255);
 	m_pBeam->SetBrightness(255);
-	m_pBeam->SetFrame(10);
+	m_pBeam->SetScrollRate(110);
+	m_pBeam->SetNoise(1);
+	m_pBeam->pev->spawnflags |= SF_BEAM_TEMPORARY;
+	m_pBeam->pev->flags |= FL_SKIPLOCALHOST;
 	m_pBeam->pev->owner = edict();
+
 	m_pBeamGlow->PointsInit(vecBeamStart, vecBeamStart);
-	m_pBeamGlow->SetColor(80, 120, 255);
-	m_pBeamGlow->SetBrightness(255);
-	m_pBeamGlow->SetFrame(10);
+	// Aussenstrahl: kraeftiges Blau, stark verzerrt (hoher Noise-Wert,
+	// langsame Scrollrate) — er umschliesst den Kern als wabernde Huelle.
+	m_pBeamGlow->SetColor(50, 90, 255);
+	m_pBeamGlow->SetBrightness(150);
+	m_pBeamGlow->SetScrollRate(20);
+	m_pBeamGlow->SetNoise(18);
+	m_pBeamGlow->pev->spawnflags |= SF_BEAM_TEMPORARY;
+	m_pBeamGlow->pev->flags |= FL_SKIPLOCALHOST;
 	m_pBeamGlow->pev->owner = edict();
+
 	m_pBeamEnd->SetScale(0.75f);
 	m_pBeamEnd->SetTransparency(kRenderGlow, 255, 255, 255, 200, kRenderFxNoDissipation);
 	m_pBeamEnd->pev->owner = edict();
+
+	// Blaues Glühen am Auge (Strahlursprung), das während des Angriffs steht.
+	m_pEyeGlow = CSprite::SpriteCreate("sprites/glow01.spr", vecBeamStart, true);
+	if (m_pEyeGlow)
+	{
+		m_pEyeGlow->SetTransparency(kRenderGlow, 80, 120, 255, 200, kRenderFxNoDissipation);
+		m_pEyeGlow->SetScale(0.5f);
+		m_pEyeGlow->pev->owner = edict();
+	}
+
+	// Retail Event 3: 0-3 Funken am Strahlaustritt, danach Strahl-Sounds
+	// (FUN_10051b60, Radius 384, 0.3 s). Die Funken nur einmal beim Start,
+	// nicht pro Tick — sonst sammeln sie sich sichtbar an.
+	const int iSparks = RANDOM_LONG(0, 3);
+	for (int i = 0; i < iSparks; ++i)
+		UTIL_Sparks(vecBeamStart);
+
+	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "rustbot/rustbot_turret_begin.wav", 1.0f, ATTN_NORM, 0, 100);
+	EMIT_SOUND_DYN(ENT(pev), CHAN_STATIC, "rustbot/rustbot_turret_loop.wav", 1.0f, ATTN_NORM, SND_CHANGE_PITCH, 100);
 
 }
 
 void CRustbot::BeamOff()
 {
+	if (m_pEyeGlow)
+	{
+		m_pEyeGlow->pev->effects |= EF_NODRAW;
+		UTIL_Remove(m_pEyeGlow);
+		m_pEyeGlow = nullptr;
+	}
+
+	// Loop-Sound stoppen und Abschalt-Sound spielen (Retail Event 2).
+	EMIT_SOUND_DYN(ENT(pev), CHAN_STATIC, "rustbot/rustbot_turret_loop.wav", 0.0f, ATTN_NORM, SND_STOP, 100);
+	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "rustbot/rustbot_turret_end.wav", 1.0f, ATTN_NORM, 0, 100);
 	if (m_pBeamEnd)
 	{
 		// UTIL_Remove defers entity deletion until the next engine cleanup pass.
@@ -882,6 +979,53 @@ void CRustbot::BeamThink()
 	m_pBeamGlow->SetStartPos(vecSrc);
 	m_pBeamGlow->SetEndPos(tr.vecEndPos);
 	UTIL_SetOrigin(m_pBeamEnd->pev, tr.vecEndPos);
+
+	// Glühen am Auge mitführen und dort ebenfalls ein blaues Licht setzen.
+	if (m_pEyeGlow)
+		UTIL_SetOrigin(m_pEyeGlow->pev, vecSrc);
+
+	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, vecSrc);
+	WRITE_BYTE(TE_DLIGHT);
+	WRITE_COORD(vecSrc.x);
+	WRITE_COORD(vecSrc.y);
+	WRITE_COORD(vecSrc.z);
+	WRITE_BYTE(12);				  // Radius 120 Units
+	WRITE_BYTE(80);
+	WRITE_BYTE(120);
+	WRITE_BYTE(255);
+	WRITE_BYTE(2);				  // 0.2 s
+	WRITE_BYTE(0);
+	MESSAGE_END();
+
+	// Dynamisches Licht am Strahlaustritt (Retail FUN_10015400, Intensitaet
+	// 0.75). Kurzlebig, damit es dem Strahl folgt statt nachzuglühen.
+	// Retail (FUN_100b87d0/0x100b8400): Licht mit Farbe 255/255/255 und
+	// Radius 200; Feld +0x130 wird pro Tick um 8*delta erhoeht und bei
+	// Erreichen der Lebensdauer zurueckgesetzt — daher der pulsierende Ring.
+	m_flLightPhase += gpGlobals->frametime * 8.0f;
+	if (m_flLightPhase > 1.0f)
+		m_flLightPhase -= 1.0f;
+	const int iLightRadius = 160 + (int)(80.0f * m_flLightPhase); // 160..240 Units
+
+	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, tr.vecEndPos);
+	WRITE_BYTE(TE_DLIGHT);
+	WRITE_COORD(tr.vecEndPos.x);
+	WRITE_COORD(tr.vecEndPos.y);
+	WRITE_COORD(tr.vecEndPos.z);
+	WRITE_BYTE(iLightRadius / 10);
+	WRITE_BYTE(255);
+	WRITE_BYTE(255);
+	WRITE_BYTE(255);
+	WRITE_BYTE(2);				  // Lebensdauer * 10 = 0.2 s
+	WRITE_BYTE(0);				  // decay
+	MESSAGE_END();
+
+	// Endet der Strahl am Spieler, liegt das End-Sprite direkt vor der Kamera
+	// und wirkt als weisser Fleck. Dann ausblenden.
+	if (tr.pHit && (VARS(tr.pHit)->flags & FL_CLIENT))
+		m_pBeamEnd->pev->effects |= EF_NODRAW;
+	else
+		m_pBeamEnd->pev->effects &= ~EF_NODRAW;
 	// PointsInit relinks once at creation. The endpoints move every tick,
 	// so update the beam bounds/PVS link as the stock beam paths do.
 	m_pBeam->RelinkBeam();
