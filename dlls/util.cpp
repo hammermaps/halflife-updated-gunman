@@ -2867,26 +2867,30 @@ bool CRestore::BufferCheckZString(const char* string)
 // Kandidat (mean 82,1 gegen Hintergrund 35 im Mittelfenster).
 void UTIL_WallPuff(const Vector& vecOrigin, const Vector& vecNormal)
 {
-	(void)vecNormal;
-
 	if (g_sModelIndexSmokeCloud <= 0)
 		return;
 
-	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, vecOrigin);
-	WRITE_BYTE(TE_SPRITE);
-	WRITE_COORD(vecOrigin.x);
-	WRITE_COORD(vecOrigin.y);
-	WRITE_COORD(vecOrigin.z);
-	WRITE_SHORT(g_sModelIndexSmokeCloud);
-	WRITE_BYTE(9);		// Skalierung = Byte * 0.1 -> 0.9
-	WRITE_BYTE(255);	// Helligkeit (0..255)
-	MESSAGE_END();
+	// Abweichung (Nutzerbefund 2026-11-21): TE_SPRITE zeichnete additiv in
+	// Weiss und wirkte dadurch als weisser, eckiger Kasten. Jetzt ein
+	// Sprite-Entity mit Alphablending und grauer Farbe, das wie Rauch
+	// ausblendet (gleicher Weg wie der Muendungsrauch, Entity-Renderer).
+	CSprite* pPuff = CSprite::SpriteCreate("sprites/smoke.spr", vecOrigin, true);
+
+	if (pPuff != nullptr)
+	{
+		UTIL_SetOrigin(pPuff->pev, vecOrigin);
+		pPuff->SetTransparency(kRenderTransAlpha, 190, 190, 190, 200, kRenderFxNone);
+		pPuff->pev->scale = 0.3f;
+		pPuff->pev->frame = 0;
+		pPuff->Expand(0.5f, 320.0f);
+		pPuff->pev->velocity = vecNormal * 30.0f;
+	}
 
 	static int s_iWallPuffLog = 0;
 
 	if (s_iWallPuffLog < 6)
 	{
-		ALERT(at_aiconsole, "[puff] TE_SPRITE model=%d at %.0f %.0f %.0f\n",
+		ALERT(at_aiconsole, "[puff] env_sprite model=%d at %.0f %.0f %.0f\n",
 			(int)g_sModelIndexSmokeCloud, vecOrigin.x, vecOrigin.y, vecOrigin.z);
 		s_iWallPuffLog++;
 	}
@@ -2963,7 +2967,8 @@ void UTIL_MuzzleSmoke(const Vector& vecSrc, const Vector& vecDir)
 		// Expand initialisiert m_lastTime (AnimateAndDie liesse es uninitialisiert,
 		// wodurch pev->frame negativ wird und das Sprite nicht zeichnet) und
 		// blendet das Sprite ueber renderamt aus, bis es sich selbst entfernt.
-		pSmoke->SetTransparency(kRenderTransAdd, 255, 255, 255, 255, kRenderFxNone);
+		// Grau + Alphablending statt additivem Weiss (Nutzerbefund 2026-11-21).
+		pSmoke->SetTransparency(kRenderTransAlpha, 200, 200, 200, 220, kRenderFxNone);
 		// Skala 0.1 und Ausblenden in ~0,64 s (Expand-Framerate 400): bei 0.2
 		// deckte die Wolke die Bildmitte grossflaechig ab (Arbeitsvorschlag E, 1).
 		pSmoke->SetScale(0.1f);
