@@ -194,6 +194,7 @@ public:
 	void PrimaryAttack() override;
 	void SecondaryAttack() override;
 	void WeaponIdle() override;
+	void ApplyCustomSetting(char option, int value) override;
 	bool UpdateClientData(CBasePlayer* pPlayer) override;
 	bool Save(CSave& save) override;
 	bool Restore(CRestore& restore) override;
@@ -212,7 +213,15 @@ public:
 private:
 	void EndAttack();
 	void SparkDischarge();
+	// Reichweite des Strahls aus der RANGE-Option (Retail +0xe4).
+	int BeamReach() const;
+	// Schaden je Treffer aus POWER/RANGE/VOLTAGE (Retail +0xc4).
+	float BeamDamage() const;
 	void SendHeatHud(CBasePlayer* pPlayer);
+	// Retail CBeamGun::Deploy (0x1007c1b0) schickt nach DefaultDeploy und der
+	// Vergabe der drei cust_-Items drei SliderX-Nachrichten (IDs 2/3/4), damit
+	// das Beam-Panel im Client den aktuellen Stand zeigt.
+	void SendCustomSliders();
 
 	CBeam* m_pBeam = nullptr;
 	float m_flAmmoUseTime = 0;
@@ -226,6 +235,14 @@ private:
 	unsigned short m_usHeat = 0;
 	bool m_bHeatGlow = false; // Client-Glow aktuell an (nur fuer den Umschaltpunkt).
 	float m_flNextTracerVolley = 0;
+
+	// Anpassungs-Zustand (Retail CBeamGun::Spawn: +0xa4=3, +0xa8=2, +0xac=2;
+	// ApplyCustomSetting 0x1007e460: Option '1' -> +0xa4, '2' -> +0xa8,
+	// '3' -> +0xac = Wert+1). Hier steht je Feld der 1-basierte Optionsindex,
+	// den auch das Panel auswertet; Voltage ist damit (+0xac - 1).
+	int m_iRange = 3;   // RANGE   (touch_tazer..long_beam)
+	int m_iPower = 2;   // POWER   (low..highest)
+	int m_iVoltage = 1; // LIGHTNING (beam/chain/ball/none)
 };
 LINK_ENTITY_TO_CLASS(weapon_beamgun, CBeamGun);
 LINK_ENTITY_TO_CLASS(weapon_polarisblade, CBeamGun);
@@ -240,6 +257,9 @@ TYPEDESCRIPTION CBeamGun::m_SaveData[] =
 		DEFINE_FIELD(CBeamGun, m_flOverheatStart, FIELD_TIME),
 		DEFINE_FIELD(CBeamGun, m_bOverheated, FIELD_BOOLEAN),
 		DEFINE_FIELD(CBeamGun, m_flNextTracerVolley, FIELD_TIME),
+		DEFINE_FIELD(CBeamGun, m_iRange, FIELD_INTEGER),
+		DEFINE_FIELD(CBeamGun, m_iPower, FIELD_INTEGER),
+		DEFINE_FIELD(CBeamGun, m_iVoltage, FIELD_INTEGER),
 	};
 
 IMPLEMENT_SAVERESTORE(CBeamGun, CBasePlayerWeapon);
@@ -248,6 +268,9 @@ void CBeamGun::Spawn()
 {
 	pev->classname = MAKE_STRING("weapon_beamgun");
 	m_flHeat = 1;
+	m_iRange = 3;
+	m_iPower = 2;
+	m_iVoltage = 1;
 	m_flNextHeatTick = 0;
 	m_flNextHeatCool = 0;
 	m_flOverheatStart = 0;
@@ -307,7 +330,101 @@ bool CBeamGun::GetItemInfo(ItemInfo* p)
 
 bool CBeamGun::Deploy()
 {
-	return DefaultDeploy("models/v_beam.mdl", "models/p_egon.mdl", 0, "egon");
+	const bool bDeployed = DefaultDeploy("models/v_beam.mdl", "models/p_egon.mdl", 0, "egon");
+
+	// Retail-Reihenfolge: DefaultDeploy, WeapPickup, cust_-Items, dann die drei
+	// SliderX-Werte. Das Weglassen der Werte liess das Panel im Port dauerhaft
+	// die erste Option zeigen (siehe findings/client/beam_dml_panel_port_2026_12_07.md).
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, "[beam] deploy ok=%d range=%d power=%d voltage=%d\n",
+			bDeployed, m_iRange, m_iPower, m_iVoltage);
+
+	if (bDeployed)
+		SendCustomSliders();
+
+	return bDeployed;
+}
+
+void CBeamGun::SendCustomSliders()
+{
+	if (!m_pPlayer)
+		return;
+
+	const struct { unsigned char iId; int iValue; } s_rgSliders[3] = {
+		{ 2, m_iRange },
+		{ 3, m_iPower },
+		{ 4, m_iVoltage },
+	};
+
+	for (int i = 0; i < 3; ++i)
+	{
+		MESSAGE_BEGIN(MSG_ONE, gmsgSliderX, nullptr, m_pPlayer->pev);
+		WRITE_BYTE(s_rgSliders[i].iId);
+		WRITE_BYTE(s_rgSliders[i].iValue);
+		MESSAGE_END();
+	}
+}
+
+// Retail CBeamGun::ApplyCustomSetting (Vtable-Slot 68, 0x1007e460): '1' setzt
+// +0xa4, '2' +0xa8 (als Float), '3' +0xac auf Wert+1; danach drosselt Retail
+// einen Sound auf 5 Sekunden. Der Soundpfad ist hier nicht nachgebildet.
+void CBeamGun::ApplyCustomSetting(char option, int value)
+{
+	if (value < 1 || value > 4)
+		return;
+
+	if (option == '1')
+		m_iRange = value;
+	else if (option == '2')
+		m_iPower = value;
+	else if (option == '3')
+		m_iVoltage = value;
+
+	SendCustomSliders();
+}
+
+float CBeamGun::BeamDamage() const
+{
+	// Retail FUN_1007e4d0: +0xc4 = 2.5 * POWER (+1.0 bei RANGE 3) ist der
+	// Schadenswert, den FUN_1007c7c0 an TraceAttack gibt
+	// (`push [esi+0xc4]`, `push 0x400` = DMG_ENERGYBEAM, Vtable +0x28).
+	// +0xc8 = 4 * VOLTAGE (+55 bei RANGE 1, +100/+70 bei RANGE < 3, +2 im
+	// Mehrspieler) ist der Wert des Ueberhitzungs-Zweigs; beide haben die
+	// Untergrenze 0, und wenn ihre Summe < 8.0 ist, wird +0xc4 auf 8.0 gesetzt.
+	float flDamage = 2.5f * (float)m_iPower;
+	if (m_iRange == 3)
+		flDamage += 1.0f;
+
+	float flOverheat = 4.0f * (float)m_iVoltage;
+	if (m_iRange == 1)
+		flOverheat += 55.0f;
+	if (m_iRange < 3)
+		flOverheat += g_pGameRules->IsMultiplayer() ? 70.0f : 100.0f;
+	if (g_pGameRules->IsMultiplayer())
+		flOverheat += 2.0f;
+
+	if (flDamage < 0.0f)
+		flDamage = 0.0f;
+	if (flOverheat < 0.0f)
+		flOverheat = 0.0f;
+	if (flDamage + flOverheat < 8.0f)
+		flDamage = 8.0f;
+
+	return flDamage;
+}
+
+int CBeamGun::BeamReach() const
+{
+	// Retail 0x1007e4d0: switch auf +0xa4 schreibt +0xe4 = 100/200/880/8192,
+	// sonst (18 - Option) * 100. +0xe4 ist die Laenge des Strahl-Endpunkts.
+	switch (m_iRange)
+	{
+	case 1: return 100;
+	case 2: return 200;
+	case 3: return 880;
+	case 4: return 8192;
+	default: return (18 - m_iRange) * 100;
+	}
 }
 
 void CBeamGun::Holster()
@@ -398,7 +515,9 @@ void CBeamGun::PrimaryAttack()
 	UTIL_MakeVectors(m_pPlayer->pev->v_angle + m_pPlayer->pev->punchangle);
 	Vector vecSrc = m_pPlayer->GetGunPosition();
 	Vector vecAiming = gpGlobals->v_forward;
-	Vector vecEnd = vecSrc + vecAiming * 1024;
+	// Retail FUN_1007e4d0 baut den Strahl-Endpunkt aus +0xe4, und +0xe4 haengt
+	// an der RANGE-Option (+0xa4) - frueher stand hier eine feste 1024.
+	Vector vecEnd = vecSrc + vecAiming * (float)BeamReach();
 
 	TraceResult tr;
 	UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, m_pPlayer->edict(), &tr);
@@ -406,11 +525,28 @@ void CBeamGun::PrimaryAttack()
 	if (!m_pBeam)
 	{
 		m_pBeam = CBeam::BeamCreate(BEAMGUN_BEAM_SPRITE, 40);
-		m_pBeam->PointEntInit(tr.vecEndPos, entindex());
-		m_pBeam->SetEndAttachment(1);
+		// Strahl von der Muendung zum Einschlagpunkt. Die Entity-Bindung ist
+		// hier falsch: die Waffen-Entity steht auf (0 0 0) (Strahl lief vom
+		// Fadenkreuz zum Map-Mittelpunkt), und am Spieler haengt der Strahl an
+		// dessen Modell-Attachment bzw. ohne Modell an den Fuessen
+		// (Spielerbeobachtung 2026-12-08, Screenshot rust1_shot0077).
+		// Ursprung leicht rechts/unter der Bildmitte: die Viewmodel-Muendung
+		// kennt nur der Client, der Server zeichnet sonst aus der Bildmitte
+		// (dokumentierte Annaeherung, findings/weapons/beamgun_strahl_ursprung_2026_12_08.md).
+		m_pBeam->PointsInit(vecSrc + gpGlobals->v_right * 8.0f - gpGlobals->v_up * 6.0f + gpGlobals->v_forward * 16.0f, tr.vecEndPos);
 		m_pBeam->SetColor(96, 128, 255);
 		m_pBeam->SetBrightness(200);
 		m_pBeam->SetNoise(20);
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, UTIL_VarArgs("[beam] strahl: reichweite=%d schaden=%.1f range=%d power=%d voltage=%d ende=%.0f treffer=%d ziel=%s src=%.0f,%.0f,%.0f\n",
+				BeamReach(), BeamDamage(), m_iRange, m_iPower, m_iVoltage,
+				(tr.vecEndPos - vecSrc).Length(), tr.flFraction < 1.0f ? 1 : 0,
+				tr.pHit ? STRING(tr.pHit->v.classname) : "-",
+				vecSrc.x, vecSrc.y, vecSrc.z));
+			if (tr.pHit && CVAR_GET_FLOAT("gm_info") > 1.0f)
+				ALERT(at_console, UTIL_VarArgs("[beam] zielinfo: hp=%.0f takedamage=%d idx=%d\n",
+					tr.pHit->v.health, tr.pHit->v.takedamage, ENTINDEX(tr.pHit)));
+
 		// Retail: Schuss-Sequenz "fire" (Index 4, v_beam.mdl) beim Start des Strahls (findings/weapons/anim_index_abgleich_2026-11-01.md).
 		SendWeaponAnim(4);
 		EMIT_SOUND_DYN(m_pPlayer->edict(), CHAN_WEAPON, "weapons/egon_windup2.wav", 1.0, ATTN_NORM, 0, 100);
@@ -418,7 +554,7 @@ void CBeamGun::PrimaryAttack()
 	}
 	else
 	{
-		m_pBeam->PointEntInit(tr.vecEndPos, entindex());
+		m_pBeam->PointsInit(vecSrc, tr.vecEndPos);
 	}
 
 	if (gpGlobals->time >= m_flAmmoUseTime)
@@ -436,9 +572,18 @@ void CBeamGun::PrimaryAttack()
 		CBaseEntity* pEntity = CBaseEntity::Instance(tr.pHit);
 		if (pEntity && 0 != pEntity->pev->takedamage)
 		{
+			const float flHealthBefore = pEntity->pev->health;
 			ClearMultiDamage();
-			pEntity->TraceAttack(m_pPlayer->pev, 4, vecAiming, &tr, DMG_ENERGYBEAM | DMG_SHOCK);
+			pEntity->TraceAttack(m_pPlayer->pev, BeamDamage(), vecAiming, &tr, DMG_ENERGYBEAM | DMG_SHOCK);
 			ApplyMultiDamage(m_pPlayer->pev, m_pPlayer->pev);
+
+			// Messzeile fuer den Treffernachweis: der Wert kommt aus
+			// BeamDamage() (Retail +0xc4), die Lebenspunkte zeigen, was
+			// tatsaechlich ankam (inkl. Ruestung/Skalierung des Ziels).
+			if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+				ALERT(at_console, UTIL_VarArgs("[beam] treffer: ziel=%s lp_vor=%.1f lp_nach=%.1f schaden=%.1f\n",
+					STRING(pEntity->pev->classname), flHealthBefore, pEntity->pev->health,
+					flHealthBefore - pEntity->pev->health));
 		}
 	}
 
@@ -446,7 +591,36 @@ void CBeamGun::PrimaryAttack()
 	// schedules ticks at 0.1 s (single-player) or 0.16 s (multiplayer).
 	if (gpGlobals->time > m_flNextHeatTick)
 	{
-		m_flHeat = V_min(m_flHeat + 2.0f, 100.0f);
+		// Retail 0x1007e920..0x1007ea9c: bei LIGHTNING-Option BALL/NONE
+		// (+0xac > 3, also Optionsindex 3/4) wuerfelt der Tick mit 10 %
+		// (`+0xd0 = 0.1`, `fcomp [esi+0xd0]`). Bei Treffer: Munitionspool
+		// -20 (unter 10 kein Ausloesen, unter 20 auf 0), Hitze 90 bzw. 100
+		// (`setg` auf >0x4b = 75), danach wird `FUN_1007fc40` gerufen - das
+		// ist der `ball_lightning`-Erzeuger (Vtable 0x100fa274, Funktion
+		// 0x1007bfaf traegt den Namen `ball_lightning`).
+		if (m_iVoltage > 3 && RANDOM_FLOAT(0.0f, 1.0f) < 0.1f)
+		{
+			int* piAmmo = &m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType];
+
+			if (*piAmmo >= 10)
+			{
+				*piAmmo = (*piAmmo < 20) ? 0 : *piAmmo - 20;
+				m_flHeat = (m_flHeat > 75.0f) ? 100.0f : 90.0f;
+
+				UTIL_MakeVectors(m_pPlayer->pev->v_angle);
+				const Vector vecSpawn = m_pPlayer->GetGunPosition() + gpGlobals->v_forward * 32.0f;
+				CBaseEntity* pBall = CBaseEntity::Create("ball_lightning", vecSpawn, m_pPlayer->pev->v_angle, m_pPlayer->edict());
+
+				if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+					ALERT(at_console, UTIL_VarArgs("[beam] ueberlast: munition=%d hitze=%.0f voltage=%d ball=%d\n",
+						*piAmmo, m_flHeat, m_iVoltage, pBall ? 1 : 0));
+			}
+		}
+
+		// Retail 0x1007eb0e: `fld [esi+0xa8]` + `__ftol`, danach 1..4 x
+		// `inc [esi+0xe8]` plus ein weiteres `inc` - der Hitzuzuwachs pro Tick
+		// ist also die POWER-Option (Default 2 -> +2, wie bisher).
+		m_flHeat = V_min(m_flHeat + (float)m_iPower, 100.0f);
 		m_flNextHeatTick = gpGlobals->time + (g_pGameRules->IsMultiplayer() ? 0.16f : 0.1f);
 		SendHeatHud(m_pPlayer);
 

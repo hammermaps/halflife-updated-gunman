@@ -341,7 +341,46 @@ void DLLEXPORT HUD_Frame(double time)
 			s_bCustomCvar = true;
 		}
 
-		if (gEngfuncs.pfnGetCvarFloat("gm_test_custom") >= 3.0f)
+		if (gEngfuncs.pfnGetCvarFloat("gm_test_custom") >= 4.0f)
+		{
+			// Gezielte Option setzen (A/B-Messungen): gm_test_custom_id ist die
+			// Item-ID aus der Slot-9-Liste, gm_test_custom_value der Wert 1..4.
+			// Werte kommen aus `+set` und existieren daher schon als Cvar;
+			// erst registrieren, wenn sie fehlen (sonst ueberschreibt die
+			// Registrierung den per +set gesetzten Wert mit dem Default).
+			static bool s_bCustomIdCvars = false;
+			if (!s_bCustomIdCvars)
+			{
+				if (!gEngfuncs.pfnGetCvarPointer("gm_test_custom_id"))
+					gEngfuncs.pfnRegisterVariable("gm_test_custom_id", "0", FCVAR_ARCHIVE);
+				if (!gEngfuncs.pfnGetCvarPointer("gm_test_custom_value"))
+					gEngfuncs.pfnRegisterVariable("gm_test_custom_value", "1", FCVAR_ARCHIVE);
+				s_bCustomIdCvars = true;
+			}
+
+			cvar_t* pcvId = gEngfuncs.pfnGetCvarPointer("gm_test_custom_id");
+			cvar_t* pcvVal = gEngfuncs.pfnGetCvarPointer("gm_test_custom_value");
+			const int iId = (pcvId && pcvId->string) ? atoi(pcvId->string) : 0;
+			const int iValue = (pcvVal && pcvVal->string) ? atoi(pcvVal->string) : 1;
+
+			// Die Slot-9-Eintraege kommen erst mit den WeaponList-Nachrichten an,
+			// daher bis zu 10x alle 30 Frames versuchen.
+			if (s_iCustomTimer < s_iTestFrame && s_iCustomStep < 10)
+			{
+				if (gHUD.TestSetCustomOption(iId, iValue))
+				{
+					gEngfuncs.Con_Printf("[test] custom force: id=%d wert=%d (frame %d)\n",
+						iId, iValue, s_iTestFrame);
+					s_iCustomStep = 10;
+				}
+				else
+				{
+					s_iCustomStep++;
+				}
+				s_iCustomTimer = s_iTestFrame + 30;
+			}
+		}
+		else if (gEngfuncs.pfnGetCvarFloat("gm_test_custom") >= 3.0f)
 		{
 			// Moduswechsel-Test: Menue oeffnen, dann mit "invnext" (Retail-Taste
 			// fuer "naechster Modus") weiterzaehlen. Jede Stufe wird geloggt.

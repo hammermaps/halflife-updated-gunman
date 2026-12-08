@@ -1018,6 +1018,156 @@ void ClientCommand(edict_t* pEntity)
 			pNpc->pev->origin.x, pNpc->pev->origin.y, pNpc->pev->origin.z,
 			vecSpot.x, vecSpot.y, vecSpot.z, vecAngles.y, vecAngles.x);
 	}
+	else if (FStrEq(pcmd, "dbg_dummy"))
+	{
+		// Ruhendes Ziel fuer Schadensmessungen: erzeugt ein monster_generic
+		// auf dem Boden vor dem Spieler und richtet den Blick vom **Auge** auf
+		// dessen Mitte. tp_npc und tp rechnen den Nickwinkel von den Fuessen
+		// und treffen kleine Ziele nicht (STATUS 939).
+		if (0 == g_psv_cheats->value)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "usage: dbg_dummy [distance] (needs sv_cheats 1)\n");
+			return;
+		}
+
+		float flDist = (CMD_ARGC() >= 2) ? (float)atof(CMD_ARGV(1)) : 150.0f;
+		if (flDist < 64.0f || flDist > 800.0f)
+			flDist = 150.0f;
+
+		Vector vecForward;
+		AngleVectors(Vector(pev->v_angle), &vecForward, nullptr, nullptr);
+
+		const Vector vecEye = pev->origin + pev->view_ofs;
+
+		// Ziel genau auf die Blickachse legen: den Strahl bis zur Wand bzw.
+		// bis zur Wunschdistanz verfolgen und den Koerper kurz davor setzen.
+		// Damit trifft der Strahl zwangslaeufig — ohne Blickwinkel-Arithmetik,
+		// die in den Messversuchen (STATUS 939) wiederholt daneben lag.
+		TraceResult trLine;
+		UTIL_TraceLine(vecEye, vecEye + vecForward * flDist, dont_ignore_monsters, ENT(pev), &trLine);
+
+		const float flHitDist = trLine.flFraction * flDist;
+		const float flPlaceDist = (flHitDist > 96.0f) ? (flHitDist - 24.0f) : (flDist * 0.5f);
+
+		// Mitte des Koerpers (bbox 0..72) auf die Strahlachse legen.
+		const Vector vecSpot = vecEye + vecForward * flPlaceDist - Vector(0, 0, 36.0f);
+
+		CBaseEntity* pTarget = CBaseEntity::Create("monster_generic", vecSpot, g_vecZero, nullptr);
+		if (pTarget == nullptr)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "dbg_dummy: monster_generic konnte nicht erzeugt werden\n");
+			return;
+		}
+
+		// Ein Modell ist Pflicht: ein Monster ohne Modell verschwindet nach dem
+		// ersten Frame aus der Welt, dann fliegt der Strahl hindurch.
+		SET_MODEL(pTarget->edict(), "models/scientist.mdl");
+
+		// Gesund und unbeweglich: sonst laeuft das Ziel zwischen Teleport und
+		// Schuss weg und die Messung beweist nichts.
+		// Reihenfolge ist wichtig: erst SOLID_BBOX setzen, dann die Groesse —
+		// UTIL_SetSize verlinkt den Edikt nur, wenn die Solidart schon steht.
+		// Sonst bleibt absmin/absmax veraltet und der Strahl fliegt durch.
+		pTarget->pev->solid = SOLID_BBOX;
+		// 72 Einheiten hoch: groesser als der Spieler, klein genug, dass der
+		// Spieler nicht IN der Box steht (sonst schlaegt jeder Trace sofort
+		// hinter ihm an, Messlauf beam_rate_p2d).
+		UTIL_SetSize(pTarget->pev, Vector(-16, -16, 0), Vector(16, 16, 72));
+		pTarget->pev->health = 1000.0f;
+		pTarget->pev->takedamage = DAMAGE_YES;
+		// MOVETYPE/FL_MONSTER nicht anfassen: das Monster verschwindet sonst
+		// nach dem ersten Frame aus der Kollisionsliste und der Strahl fliegt
+		// hindurch. monster_generic hat keine eigene Bewegungs-KI und bleibt
+		// von selbst stehen.
+		pTarget->pev->velocity = g_vecZero;
+
+		const Vector vecCenter = pTarget->pev->origin + Vector(0, 0, 36.0f);
+
+		// Selbstpruefung: trifft ein Trace vom Auge das eben erzeugte Ziel?
+		TraceResult trCheck;
+		UTIL_TraceLine(vecEye, vecCenter, dont_ignore_monsters, ENT(pev), &trCheck);
+		const char* pszCheck = trCheck.pHit ? STRING(trCheck.pHit->v.classname) : "-";
+		const float flCheckDist = (trCheck.vecEndPos - vecEye).Length();
+
+		ClientPrint(pev, HUD_PRINTCONSOLE, UTIL_VarArgs(
+			"dbg_dummy: monster_generic bei (%.0f %.0f %.0f), Mitte %.0f entfernt, health=1000, trace=%.0f %s\n",
+			vecSpot.x, vecSpot.y, vecSpot.z, (vecCenter - vecEye).Length(), flCheckDist, pszCheck));
+		DBG_LOG("[dbg_dummy] origin=%.1f %.1f %.1f dist=%.1f health=1000",
+			vecSpot.x, vecSpot.y, vecSpot.z, (vecCenter - vecEye).Length());
+	}
+	else if (FStrEq(pcmd, "dbg_wall"))
+	{
+		// Flaechiges Ziel fuer Raten-/DPS-Messungen: Raster aus
+		// monster_generic-Koerpern quer zur Blickachse. Ein einzelner
+		// dbg_dummy wird bei Blickdrift ueberschossen (STATUS 942).
+		if (0 == g_psv_cheats->value)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "usage: dbg_wall [breite] [hoehe] [abstand] (needs sv_cheats 1)\n");
+			return;
+		}
+
+		float flWidth = (CMD_ARGC() >= 2) ? (float)atof(CMD_ARGV(1)) : 320.0f;
+		float flHeight = (CMD_ARGC() >= 3) ? (float)atof(CMD_ARGV(2)) : 200.0f;
+		float flDist = (CMD_ARGC() >= 4) ? (float)atof(CMD_ARGV(3)) : 200.0f;
+		if (flWidth < 64.0f || flWidth > 1024.0f)
+			flWidth = 320.0f;
+		if (flHeight < 64.0f || flHeight > 512.0f)
+			flHeight = 200.0f;
+		if (flDist < 96.0f || flDist > 800.0f)
+			flDist = 200.0f;
+
+		Vector vecForward, vecRight, vecUp;
+		AngleVectors(Vector(pev->v_angle), &vecForward, &vecRight, &vecUp);
+
+		const Vector vecEye = pev->origin + pev->view_ofs;
+
+		TraceResult trLine;
+		UTIL_TraceLine(vecEye, vecEye + vecForward * flDist, dont_ignore_monsters, ENT(pev), &trLine);
+		const float flHit = trLine.flFraction * flDist;
+		const float flPlace = (flHit > 128.0f) ? (flHit - 24.0f) : (flDist * 0.5f);
+
+		// Raster direkt VOR die getroffene Wand setzen (nicht auf die
+		// Blickachse): so deckt es die ganze Flaeche ab, und jeder Strahl, der
+		// die Wand treffen wuerde, trifft zuerst einen Koerper.
+		const Vector vecCenter = (trLine.flFraction < 1.0f ? trLine.vecEndPos : vecEye + vecForward * flPlace)
+			- vecForward * 24.0f;
+
+		int iCreated = 0;
+		for (float flX = -flWidth * 0.5f; flX <= flWidth * 0.5f + 1.0f; flX += 48.0f)
+		{
+			for (float flZ = -flHeight * 0.5f; flZ <= flHeight * 0.5f + 1.0f; flZ += 48.0f)
+			{
+				const Vector vecSpot = vecCenter + vecRight * flX + vecUp * flZ - Vector(0, 0, 36.0f);
+
+				CBaseEntity* pTarget = CBaseEntity::Create("monster_generic", vecSpot, g_vecZero, nullptr);
+				if (pTarget == nullptr)
+					continue;
+
+				SET_MODEL(pTarget->edict(), "models/scientist.mdl");
+				pTarget->pev->solid = SOLID_BBOX;
+				UTIL_SetSize(pTarget->pev, Vector(-24, -24, 0), Vector(24, 24, 72));
+				pTarget->pev->health = 1000.0f;
+				pTarget->pev->takedamage = DAMAGE_YES;
+				pTarget->pev->velocity = g_vecZero;
+				// Nur die Schwerkraft abschalten, MOVETYPE nicht anfassen:
+				// mit MOVETYPE_NONE verschwinden die Koerper aus der
+				// Kollisionsliste und der Strahl trifft nur die Wand
+				// (Messlauf beam_wall_p2c).
+				pTarget->pev->gravity = 0.0f;
+				++iCreated;
+			}
+		}
+
+		// Selbstpruefung: liegt das Raster wirklich im Strahl?
+		TraceResult trCheck;
+		UTIL_TraceLine(vecEye, vecCenter, dont_ignore_monsters, ENT(pev), &trCheck);
+
+		ClientPrint(pev, HUD_PRINTCONSOLE, UTIL_VarArgs(
+			"dbg_wall: %d Ziele, %.0f x %.0f, %.0f Einheiten entfernt, trace=%.0f %s\n",
+			iCreated, flWidth, flHeight, flPlace,
+			(trCheck.vecEndPos - vecEye).Length(), trCheck.pHit ? STRING(trCheck.pHit->v.classname) : "-"));
+		DBG_LOG("[dbg_wall] count=%d w=%.0f h=%.0f dist=%.1f", iCreated, flWidth, flHeight, flPlace);
+	}
 	else if (FStrEq(pcmd, "tp_add"))
 	{
 		// Aktuelle Position als benannten Punkt der laufenden Karte speichern

@@ -324,6 +324,10 @@ void W_Precache()
 	// Sichtbarer Rauch (Messung 2026-11-09, #926): wallpuff/smokepuff zeichnen
 	// nicht, smoke.spr ist der hellste Kandidat (mean 82,1 vs. Hintergrund 35).
 	g_sModelIndexSmokeCloud = PrecacheModel("sprites/smoke.spr");
+	// Retail-Rauch (CSmokePuff, bdef/client.dll FUN_1003d1b0): weiche Wolke aus
+	// sprites/smokecloud.spr, 4 Partikel je Aufruf. smoke.spr bleibt precacht,
+	// weil andere Effekte (Raketenspuren) denselben Index benutzen.
+	g_sModelIndexSmokeCloudSpr = PrecacheModel("sprites/smokecloud.spr");
 	ALERT(at_aiconsole, "[precache] fireball=%d wExplosion=%d\n",
 		(int)g_sModelIndexFireball, (int)g_sModelIndexWExplosion);
 	g_sModelIndexSmoke = PrecacheModel("sprites/steam1.spr");			// smoke

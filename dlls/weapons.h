@@ -410,6 +410,7 @@ inline DLL_GLOBAL short g_sModelIndexSmokePuff;	 // sprites/smokepuff.spr
 // Sichtbarer Rauch fuer Wallpuff/Muendungsrauch (Messung 2026-11-09:
 // wallpuff.spr und smokepuff.spr zeichnen nicht, smoke.spr zeichnet hell).
 inline DLL_GLOBAL short g_sModelIndexSmokeCloud; // sprites/smoke.spr
+inline DLL_GLOBAL short g_sModelIndexSmokeCloudSpr; // sprites/smokecloud.spr (CSmokePuff-Wolke)
 inline DLL_GLOBAL short g_sModelIndexWExplosion; // holds the index for the underwater explosion
 inline DLL_GLOBAL short g_sModelIndexBubbles;	 // holds the index for the bubbles model
 inline DLL_GLOBAL short g_sModelIndexBloodDrop;	 // holds the sprite index for blood drops

@@ -36,6 +36,8 @@
 extern int g_rgSliderValues[48];
 
 static const char* CustomCommandForEntry(const WEAPON* pWeapon, char* pszOut, int iOutSize);
+static bool CustomNameMatches(const char* pszCustomName, const char* pszKeyword);
+static const char* CustomKeywordForWeapon(const char* pszWeapon);
 
 WEAPON* gpActiveSel; // NULL means off, 1 means just the menu bar, otherwise
 					 // this points to the active weapon menu item
@@ -109,17 +111,28 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	client_sprite_t* pList = SPR_GetList(sz, &i);
 
 	if (!pList)
+	{
+		if (pWeapon->iAmmoType > 0)
+			gEngfuncs.Con_DPrintf("[spr] %s: keine Sprite-Liste (Eintraege fehlen)\n", sz);
 		return;
+	}
 
-	// Viele weapon_*.txt haben nur 320er-Zellen fuer "weapon"/"weapon_s"
-	// (z. B. weapon_shotgun.txt). Ohne Rueckfall bliebe das Symbol bei
-	// 1280x720 leer, weil die 640er-Abfrage nichts findet.
-	if (iRes == 640 && !GetSpriteList(pList, "weapon", 640, i))
-		iRes = 320;
+	// Eintragsweiser Rueckfall: fehlt ein 640er-Eintrag (z. B. "weapon" in
+	// weapon_shotgun.txt), wird nur dieser Eintrag aus der 320er-Liste
+	// geladen. Frueher fiel die ganze Waffe auf 320 zurueck, wodurch die
+	// 640er-Zellen (gestapelte Gausspistol-Batterien, groessere Icons) nie
+	// verwendet wurden.
+	auto GetEntry = [&](const char* pszKey) -> client_sprite_t*
+	{
+		client_sprite_t* pEntry = GetSpriteList(pList, pszKey, iRes, i);
+		if (!pEntry && iRes == 640)
+			pEntry = GetSpriteList(pList, pszKey, 320, i);
+		return pEntry;
+	};
 
 	client_sprite_t* p;
 
-	p = GetSpriteList(pList, "crosshair", iRes, i);
+	p = GetEntry("crosshair");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -129,7 +142,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	else
 		pWeapon->hCrosshair = 0;
 
-	p = GetSpriteList(pList, "autoaim", iRes, i);
+	p = GetEntry("autoaim");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -139,7 +152,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	else
 		pWeapon->hAutoaim = 0;
 
-	p = GetSpriteList(pList, "zoom", iRes, i);
+	p = GetEntry("zoom");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -152,7 +165,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 		pWeapon->rcZoomedCrosshair = pWeapon->rcCrosshair;
 	}
 
-	p = GetSpriteList(pList, "zoom_autoaim", iRes, i);
+	p = GetEntry("zoom_autoaim");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -165,7 +178,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 		pWeapon->rcZoomedAutoaim = pWeapon->rcZoomedCrosshair;
 	}
 
-	p = GetSpriteList(pList, "weapon", iRes, i);
+	p = GetEntry("weapon");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -178,7 +191,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	else
 		pWeapon->hInactive = 0;
 
-	p = GetSpriteList(pList, "weapon_s", iRes, i);
+	p = GetEntry("weapon_s");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -188,7 +201,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	else
 		pWeapon->hActive = 0;
 
-	p = GetSpriteList(pList, "ammo", iRes, i);
+	p = GetEntry("ammo");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -200,7 +213,7 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	else
 		pWeapon->hAmmo = 0;
 
-	p = GetSpriteList(pList, "ammo2", iRes, i);
+	p = GetEntry("ammo2");
 	if (p)
 	{
 		sprintf(sz, "sprites/%s.spr", p->szSprite);
@@ -211,6 +224,15 @@ void WeaponsResource::LoadWeaponSprites(WEAPON* pWeapon)
 	}
 	else
 		pWeapon->hAmmo2 = 0;
+
+	// Diagnose (2026-11-30): Munitionssymbol fehlt bei einigen Waffen im HUD.
+	// Loggt nur den Fehlerfall fuer Waffen mit Munitionstyp, sichtbar mit -dev.
+	if (0 == pWeapon->hAmmo && pWeapon->iAmmoType > 0)
+	{
+		gEngfuncs.Con_DPrintf("[spr] %s iRes=%d eintraege=%d ammo=0 rc=%d,%d,%d,%d\n",
+			pWeapon->szName, iRes, i, pWeapon->rcAmmo.left, pWeapon->rcAmmo.top,
+			pWeapon->rcAmmo.right, pWeapon->rcAmmo.bottom);
+	}
 }
 
 // Returns the first weapon for a given slot.
@@ -566,6 +588,47 @@ static bool CycleCustomValue(int iDirection)
 	return true;
 }
 
+// Testtreiber fuer gezielte A/B-Messungen: sendet `cust_<Ziffer><Wert>` fuer
+// den Slot-9-Eintrag mit der angegebenen Item-ID. Die Ziffer stammt wie im
+// Menue aus dem Klassennamen (cust_1BeamFrequency -> '1').
+bool CHud::TestSetCustomOption(int iId, int iValue)
+{
+	if (iValue < 1)
+		iValue = 1;
+	if (iValue > 4)
+		iValue = 4;
+
+	// Nur senden, wenn die aktive Waffe zu dem Eintrag passt: der Server wendet
+	// `cust_*` immer auf die gerade gehaltene Waffe an (client.cpp).
+	const char* pszKeyword = CustomKeywordForWeapon(
+		(g_iActiveWeaponId >= 0 && g_iActiveWeaponId < MAX_WEAPONS) ? gWR.GetWeapon(g_iActiveWeaponId)->szName : nullptr);
+	if (!pszKeyword)
+		return false;
+
+	for (int iPos = 0; iPos < MAX_WEAPON_POSITIONS; ++iPos)
+	{
+		WEAPON* p = gWR.GetWeaponSlot(9, iPos);
+		if (!p || p->iId != iId)
+			continue;
+		if (strncmp(p->szName, "cust_", 5) != 0)
+			continue;
+		if (!CustomNameMatches(p->szName, pszKeyword))
+			continue;
+
+		char szCmd[64];
+		snprintf(szCmd, sizeof(szCmd), "cust_%c%d\n", p->szName[5], iValue);
+		gEngfuncs.pfnClientCmd(szCmd);
+
+		if (gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f)
+			gEngfuncs.Con_Printf("[test] cust set: %s -> %s\n", p->szName, szCmd);
+
+		g_rgSliderValues[iId] = iValue;
+		return true;
+	}
+
+	return false;
+}
+
 // Helper function to return a Ammo pointer from id
 //
 
@@ -663,6 +726,7 @@ void WeaponsResource::SelectSlot(int iSlot, bool fAdvance, int iDirection)
 	}
 	else
 		gpActiveSel = p;
+
 }
 
 //------------------------------------------------------------------------
@@ -1329,21 +1393,27 @@ bool CHudAmmo::Draw(float flTime)
 			// x 1805-1840, Zahl x 1845-1885 bei 1920): Ammo-Icon LINKS,
 			// Zahl rechts daneben, Block rechtsbuendig am Rand.
 			const int iNumWidth = gHUD.GetNumWidth(gWR.CountAmmo(pw->iAmmoType),
-									 iFlags | DHN_3DIGITS)
+												 iFlags | DHN_3DIGITS)
 				* AmmoWidth;
 
-			int iRight = ScreenWidth - 4;
+			const int iRight = ScreenWidth - 4;
+			int x = iRight - iNumWidth;
 
 			if (m_pWeapon->hAmmo)
 			{
-				const int xIcon = iRight - iIconWidth;
+				// Icon links neben die Zahl (vorher stand es rechts und lief
+				// in den Bildrand; Logik und Kommentar widersprachen sich).
+				const int iIconWidth = m_pWeapon->rcAmmo.right - m_pWeapon->rcAmmo.left;
 				const int iOffset = (m_pWeapon->rcAmmo.bottom - m_pWeapon->rcAmmo.top) / 8;
-				SPR_Set(m_pWeapon->hAmmo, r, g, b);
-				SPR_DrawAdditive(0, xIcon, y - iOffset, &m_pWeapon->rcAmmo);
-				iRight = xIcon - 4;
+				// Retail zeichnet die Munitionssymbole als beleuchtete Modelle
+				// (models/<typ>ammo.mdl), nicht als gefaerbte Sprites. Die HUD-Tinte
+				// (RGB_YELLOWISH) dunkelt die gerenderten Modell-Zellen ab, deshalb
+				// weiss zeichnen; die Zahl behaelt ihre Farbe.
+				SPR_Set(m_pWeapon->hAmmo, 255, 255, 255);
+				SPR_DrawAdditive(0, x - iIconWidth - 4, y - iOffset, &m_pWeapon->rcAmmo);
 			}
 
-			x = gHUD.DrawHudNumber(iRight - iNumWidth, y, iFlags | DHN_3DIGITS,
+			x = gHUD.DrawHudNumber(x, y, iFlags | DHN_3DIGITS,
 				gWR.CountAmmo(pw->iAmmoType), r, g, b);
 
 			return true;
@@ -1351,7 +1421,7 @@ bool CHudAmmo::Draw(float flTime)
 
 		// Draw the ammo Icon
 		int iOffset = (m_pWeapon->rcAmmo.bottom - m_pWeapon->rcAmmo.top) / 8;
-		SPR_Set(m_pWeapon->hAmmo, r, g, b);
+		SPR_Set(m_pWeapon->hAmmo, 255, 255, 255);   // s. o.: Modell-Zellen ungefaerbt
 		SPR_DrawAdditive(0, x, y - iOffset, &m_pWeapon->rcAmmo);
 	}
 
@@ -1368,7 +1438,7 @@ bool CHudAmmo::Draw(float flTime)
 			x = gHUD.DrawHudNumber(x, y, iFlags | DHN_3DIGITS, gWR.CountAmmo(pw->iAmmo2Type), r, g, b);
 
 			// Draw the ammo Icon
-			SPR_Set(m_pWeapon->hAmmo2, r, g, b);
+			SPR_Set(m_pWeapon->hAmmo2, 255, 255, 255);
 			int iOffset = (m_pWeapon->rcAmmo2.bottom - m_pWeapon->rcAmmo2.top) / 8;
 			SPR_DrawAdditive(0, x, y - iOffset, &m_pWeapon->rcAmmo2);
 		}
@@ -1448,6 +1518,21 @@ void DrawAmmoBar(WEAPON* p, int x, int y, int width, int height)
 //
 bool CHudAmmo::DrawWList(float flTime)
 {
+	// Diagnose (2026-11-30): Liste oeffnet/schliesst nur bei Zustandswechsel
+	// loggen (sonst jede Sekunde eine Zeile in jedem normalen Lauf).
+	if (gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f)
+	{
+		static WEAPON* s_pLastSel = (WEAPON*)-1;
+
+		if (s_pLastSel != gpActiveSel)
+		{
+			s_pLastSel = gpActiveSel;
+			gEngfuncs.Con_Printf("[list] sel=%s slot=%d\n",
+				!gpActiveSel ? "NULL" : (gpActiveSel == (WEAPON*)1 ? "nur-balken" : gpActiveSel->szName),
+				!gpActiveSel ? -1 : (gpActiveSel == (WEAPON*)1 ? -1 : gpActiveSel->iSlot));
+		}
+	}
+
 	if (!gpActiveSel)
 		return false;
 
@@ -1511,19 +1596,63 @@ bool CHudAmmo::DrawWList(float flTime)
 			szLabels[i][0] = '\0';
 			if (!sprite)
 			{
-				const char* pszName = p->szName;
-				if (strncmp(pszName, "cust_", 5) == 0 && pszName[5] != '\0')
-					pszName += 6; // Optionsziffer ueberspringen
-
-				int j = 0;
-				for (const char* q = pszName; *q && j < (int)sizeof(szLabels[i]) - 2; ++q)
+				// Feste Beschriftungen fuer die bekannten cust_-Eintraege.
+				// Die generische CamelCase-Trennung zerlegte "ShotgunShells"
+				// in "SHOT GUN SHELLS" (Bild custom_shells), weil auch das
+				// "G" eines einzelnen Wortes als Wortanfang gilt.
+				static const struct { const char* pszName; const char* pszLabel; }
+					s_rgCustomLabels[] =
 				{
-					if (isupper((unsigned char)*q) && q != pszName
-						&& islower((unsigned char)q[-1]))
-						szLabels[i][j++] = ' ';
-					szLabels[i][j++] = (char)toupper((unsigned char)*q);
+					{ "cust_1ShotgunSpread",       "SPREAD" },
+					{ "cust_2ShotgunShells",       "SHOTGUN SHELLS" },
+					{ "cust_1BeamFrequency",       "FREQUENCY" },
+					{ "cust_2BeamCurrent",         "CURRENT" },
+					{ "cust_3BeamVoltage",         "VOLTAGE" },
+					{ "cust_1MinigunSpin",         "SPIN UP" },
+					{ "cust_2MinigunCooled",       "COOLED" },
+					{ "cust_1GaussPistolFireType", "FIRE TYPE" },
+					{ "cust_2GaussPistolSniper",   "SNIPER" },
+					{ "cust_1DmlLaunch",           "LAUNCH" },
+					{ "cust_1DmlStyle",            "STYLE" },
+					{ "cust_2DmlFlightpath",       "FLIGHT PATH" },
+					{ "cust_2DmlSpread",           "SPREAD" },
+					{ "cust_3DmlDetonate",         "DETONATE" },
+					{ "cust_4DmlPayload",          "PAYLOAD" },
+					{ "cust_2ChemAcid",            "ACID" },
+					{ "cust_3ChemBase",            "BASE" },
+					{ "cust_4ChemNuet",            "NEUTRAL" },
+					{ "cust_1SPChemicalGunPressure", "PRESSURE" },
+					{ "cust_1fistsKnife",          "KNIFE" },
+				};
+
+				bool bMapped = false;
+				for (const auto& entry : s_rgCustomLabels)
+				{
+					if (strcmp(p->szName, entry.pszName) == 0)
+					{
+						strncpy(szLabels[i], entry.pszLabel, sizeof(szLabels[i]) - 1);
+						szLabels[i][sizeof(szLabels[i]) - 1] = '\0';
+						bMapped = true;
+						break;
+					}
 				}
-				szLabels[i][j] = '\0';
+
+				if (!bMapped)
+				{
+					const char* pszName = p->szName;
+					if (strncmp(pszName, "cust_", 5) == 0 && pszName[5] != '\0')
+						pszName += 6; // Optionsziffer ueberspringen
+
+					int j = 0;
+					for (const char* q = pszName; *q && j < (int)sizeof(szLabels[i]) - 2; ++q)
+					{
+						if (isupper((unsigned char)*q) && q != pszName
+							&& islower((unsigned char)q[-1]))
+							szLabels[i][j++] = ' ';
+						szLabels[i][j++] = (char)toupper((unsigned char)*q);
+					}
+					szLabels[i][j] = '\0';
+				}
 			}
 
 			iRowWidth[i] = sprite ? iWidth : (int)strlen(szLabels[i]) * 8;
@@ -1594,7 +1723,11 @@ bool CHudAmmo::DrawWList(float flTime)
 	}
 
 	// Retail presents the selected slot as a vertical list at the right edge.
-	const int x = ScreenWidth < 641 ? ScreenWidth - 128 : ScreenWidth - 256;
+	// 320er-Symbole sind 80 px breit und werden in Rohpixeln gezeichnet; bei
+	// 1920 liegt das Retail-Symbol bei x 1699..1804, also ~48 px Rand bei 800.
+	// Der alte >640-Zweig (ScreenWidth-256) setzte die Liste ~130 px zu weit
+	// nach links (Messung 2026-11-30: Symbol bei x 544 statt 672).
+	const int x = ScreenWidth - 128;
 	int y = 40; // nicht an der Oberkante kleben
 	for (int iPos = 0; iPos < MAX_WEAPON_POSITIONS; ++iPos)
 	{
@@ -1623,11 +1756,33 @@ bool CHudAmmo::DrawWList(float flTime)
 			SPR_Set(sprite, r, g, b);
 			SPR_DrawAdditive(0, x, y, &rect);
 
-			// Auswahlklammern: das selection-Sprite aus hud.txt ist eine
-			// 170x45-Zelle (640er Satz) und passt nicht ueber ein 80x20-Symbol
-			// (320er Satz) — im Test standen die Ecken weit neben dem Symbol
-			// (out/run/hud_list6). Deshalb vier Eckwinkel direkt am Symbol.
-			if (selected)
+			// Auswahlmarkierung: Retail zeichnet zwei gruene Klammern
+			// (Sprite "selection" aus hud.txt), zentriert um das Symbol
+			// (Referenzbild 02-09-48). Nur wenn der Eintrag fehlt, bleiben
+			// die gezeichneten Eckwinkel als Rueckfall.
+			if (selected && m_HUD_selection >= 0)
+			{
+				const Rect& sel = gHUD.GetSpriteRect(m_HUD_selection);
+				// Diagnose (nur -dev): Groesse der Auswahlzelle einmal loggen.
+				static int iDbgSel = -1;
+				if (iDbgSel != m_HUD_selection)
+				{
+					iDbgSel = m_HUD_selection;
+					gEngfuncs.Con_DPrintf("[list] selection idx=%d sprite=%p rect=%d,%d..%d,%d icon=%d,%d\n",
+						m_HUD_selection, (void*)gHUD.GetSprite(m_HUD_selection),
+						sel.left, sel.top, sel.right, sel.bottom,
+						rect.right - rect.left, rect.bottom - rect.top);
+				}
+				const int iSelW = sel.right - sel.left;
+				const int iSelH = sel.bottom - sel.top;
+				int gr, gg, gb;
+				UnpackRGB(gr, gg, gb, RGB_GREENISH);
+				SPR_Set(gHUD.GetSprite(m_HUD_selection), gr, gg, gb);
+				SPR_DrawAdditive(0,
+					x + ((rect.right - rect.left) - iSelW) / 2,
+					y + ((rect.bottom - rect.top) - iSelH) / 2, &sel);
+			}
+			else if (selected)
 			{
 				const int iLen = 6;
 				const int iThick = 2;
@@ -1702,6 +1857,150 @@ client_sprite_t* GetSpriteList(client_sprite_t* pList, const char* psz, int iRes
 // Nicht belegt: der Schieber unter den Labels (g_bar/g_slider) — im Decompilat
 // von FUN_10026440 nicht enthalten; Position aus dem Referenzbild abgeleitet.
 //=========================================================
+//------------------------------------------------------------------------
+// Beam-/DML-Paneltexte aus text/configtext.txt.
+// Retail sucht die Texte per FUN_1003d590: Schluessel "#<name>_config", der
+// Wert steht in der Folgezeile ("range_config" -> "RANGE:", "medium_beam_config"
+// -> "MEDIUM BEAM"). Die Retail-Tabelle liegt unter text/configtext.txt im Mod.
+//------------------------------------------------------------------------
+#define MAX_CONFIG_TEXT_ENTRIES 64
+
+struct ConfigTextEntry
+{
+	char szKey[40];
+	char szValue[64];
+};
+
+static const char* ConfigTextValue(const char* pszKey)
+{
+	static ConfigTextEntry s_rgEntries[MAX_CONFIG_TEXT_ENTRIES];
+	static int s_iCount = -1;
+
+	if (s_iCount < 0)
+	{
+		s_iCount = 0;
+
+		int iLength = 0;
+		char* pFile = (char*)gEngfuncs.COM_LoadFile("text/configtext.txt", 5, &iLength);
+
+		if (!pFile)
+		{
+			gEngfuncs.Con_Printf("[custom] text/configtext.txt nicht ladbar\n");
+			return nullptr;
+		}
+
+		char szKey[40] = "";
+		char* p = pFile;
+		char* pEnd = pFile + iLength;
+
+		while (p < pEnd && s_iCount < MAX_CONFIG_TEXT_ENTRIES)
+		{
+			char* pLine = p;
+
+			while (p < pEnd && *p != '\n')
+				++p;
+
+			if (p < pEnd)
+				*p++ = '\0';
+			else
+				pEnd = p;
+
+			// CR/Leerzeichen am Zeilenende entfernen
+			int iLen = (int)strlen(pLine);
+			while (iLen > 0 && (pLine[iLen - 1] == '\r' || pLine[iLen - 1] == ' '))
+				pLine[--iLen] = '\0';
+
+			if (pLine[0] == '#')
+			{
+				strncpy(szKey, pLine + 1, sizeof szKey - 1);
+				szKey[sizeof szKey - 1] = '\0';
+			}
+			else if (pLine[0] != '\0' && szKey[0] != '\0')
+			{
+				strncpy(s_rgEntries[s_iCount].szKey, szKey, sizeof s_rgEntries[0].szKey - 1);
+				s_rgEntries[s_iCount].szKey[sizeof s_rgEntries[0].szKey - 1] = '\0';
+				strncpy(s_rgEntries[s_iCount].szValue, pLine, sizeof s_rgEntries[0].szValue - 1);
+				s_rgEntries[s_iCount].szValue[sizeof s_rgEntries[0].szValue - 1] = '\0';
+				++s_iCount;
+				szKey[0] = '\0';
+			}
+		}
+
+		gEngfuncs.COM_FreeFile(pFile);
+	}
+
+	for (int i = 0; i < s_iCount; ++i)
+	{
+		if (0 == strcmp(s_rgEntries[i].szKey, pszKey))
+			return s_rgEntries[i].szValue;
+	}
+
+	return nullptr;
+}
+
+// Retail setzt den Schluessel als "%s_config" zusammen (FUN_1003ba20).
+static const char* ConfigTextForName(const char* pszName)
+{
+	char szKey[40];
+	snprintf(szKey, sizeof szKey, "%s_config", pszName);
+	return ConfigTextValue(szKey);
+}
+
+// Retail-Panels Beam (FUN_1003dda0) und DML (FUN_1003db90) sind VGUI-Textlisten
+// (Schemes "Dml Title Text" = Label, "Dml Sel" = gewaehlte Zeile). Der Port
+// zeichnet Label und aktiven Wert als HUD-Text; Positionen aus dem Retail-Bild
+// 02-02-50 (754 px) auf 640er-Basis umgerechnet: Label x 28, Wert x 164,
+// Zeilen y 20/39/58/76. Der Port nutzt die HUD-Schrift statt Arial 20.
+static void DrawConfigTextPanel(const char* const* ppszLabelNames,
+	const char* const* ppszOptions, const int* piIds, int iRows)
+{
+	// Letzter geloggter Wert je Zeile (-1 = noch keiner), Logbuchung nur bei Wechsel.
+	static int s_rgLastValue[16] = { -1, -1, -1, -1, -1, -1, -1, -1,
+		-1, -1, -1, -1, -1, -1, -1, -1 };
+	const bool bDbg = gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f;
+
+	const int iLabelX = 28;
+	const int iValueX = 164;
+	const int iStep = gHUD.m_iFontHeight;
+	int iY = 20;
+
+	for (int i = 0; i < iRows; ++i)
+	{
+		const int iId = piIds[i];
+		int iValue = (iId >= 0 && iId < 48) ? g_rgSliderValues[iId] : 0;
+
+		// Retail bezieht den Wert per SliderX vom Server; ohne Wert zeigt der
+		// Port die erste Option (Retail-Kindindex beginnt bei 1).
+		if (iValue < 1 || iValue > 4)
+			iValue = 1;
+
+		const char* pszLabel = ConfigTextForName(ppszLabelNames[i]);
+		const char* pszOption = ppszOptions[i * 4 + (iValue - 1)];
+		const char* pszValue = pszOption ? ConfigTextForName(pszOption) : nullptr;
+
+		const bool bSel = (gpActiveSel && gpActiveSel != (WEAPON*)1 && gpActiveSel->iId == iId);
+		const int r = bSel ? 0 : 210;
+		const int g = 255;
+		const int b = bSel ? 0 : 210;
+
+		if (pszLabel)
+			gHUD.DrawHudString(iLabelX, iY, iValueX - 4, pszLabel, r, g, b);
+
+		if (pszValue)
+			gHUD.DrawHudString(iValueX, iY, ScreenWidth - 4, pszValue, r, g, b);
+
+		if (bDbg && i < 16 && s_rgLastValue[i] != iValue)
+		{
+			s_rgLastValue[i] = iValue;
+			gEngfuncs.Con_Printf("[custom] panel %s: zeile=%d id=%d wert=%d label=%s wert-text=%s\n",
+				ppszLabelNames[0], i, iId, iValue,
+				pszLabel ? pszLabel : "(fehlt)", pszValue ? pszValue : "(fehlt)");
+		}
+
+		iY += iStep;
+	}
+}
+
 void CHudAmmo::DrawCustomizationPanel()
 {
 	const bool bDbg = gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f;
@@ -1873,6 +2172,45 @@ void CHudAmmo::DrawCustomizationPanel()
 			iY += iStep;
 		}
 
+		return;
+	}
+
+	// Beam-Panel (Retail FUN_1003dda0, Texte text/configtext.txt): Zeilen
+	// RANGE/POWER/ACCURACY/LIGHTNING. Retail liest die Werte aus drei
+	// Anpassungs-Items (Eintraege 2/3/4 der Client-Tabelle 0x100838f0,
+	// Feld +0x130): Frequency -> RANGE, Current -> POWER und ACCURACY,
+	// Voltage -> LIGHTNING. Optionsreihenfolge wie in der Retail-Pointertabelle
+	// 0x10079860 (Accuracy absteigend, Lightning mit NONE).
+	if (0 == strcmp(pszKeyword, "beam"))
+	{
+		static const char* const s_rgBeamLabels[4] = { "range", "power", "accuracy", "lightning" };
+		static const char* const s_rgBeamOptions[4 * 4] = {
+			"touch_tazer", "short_tazer", "medium_beam", "long_beam",
+			"low", "medium", "high", "highest",
+			"highest", "high", "medium", "low",
+			"beam", "chain", "ball", "none"
+		};
+		static const int s_rgBeamIds[4] = { 2, 3, 3, 4 }; // cust_1BeamFrequency, cust_2BeamCurrent (2x), cust_3BeamVoltage
+
+		DrawConfigTextPanel(s_rgBeamLabels, s_rgBeamOptions, s_rgBeamIds, 4);
+		return;
+	}
+
+	// DML-Panel (Retail FUN_1003db90): Zeilen LAUNCH/FLIGHTPATH/DETONATE/PAYLOAD,
+	// Werte aus den Items 9..12 (cust_1DMLLaunch..cust_4DMLPayload), Reihenfolge
+	// aus der Retail-Pointertabelle 0x10079810.
+	if (0 == strcmp(pszKeyword, "dml"))
+	{
+		static const char* const s_rgDmlLabels[4] = { "launch", "flightpath", "trigger", "payload" };
+		static const char* const s_rgDmlOptions[4 * 4] = {
+			"fired", "targetted", nullptr, nullptr,
+			"guided", "homing", "spiral", nullptr,
+			"impact", "proximity", "timed", "tripped",
+			"explosive", "cluster", nullptr, nullptr
+		};
+		static const int s_rgDmlIds[4] = { 9, 10, 11, 12 };
+
+		DrawConfigTextPanel(s_rgDmlLabels, s_rgDmlOptions, s_rgDmlIds, 4);
 		return;
 	}
 

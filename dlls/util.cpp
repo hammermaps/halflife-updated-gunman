@@ -2856,42 +2856,69 @@ bool CRestore::BufferCheckZString(const char* string)
 }
 
 // --- Rauch-Effekte (Abweichung vom Original, Nutzerwunsch 2026-11-08) --------
-// Engine-Temp-Entities statt eigener Usermessage. Begruendung: der Client-Pfad
-// (MsgFunc_WallPuff -> EV_WallPuff -> R_TempSprite mit kRenderTransAlpha)
-// zeichnete trotz gueltigem Modellindex nichts (#913/#914).
-// Gemessen 2026-11-09: TE_SMOKE (Engine-Rauch, rendercolor 20..35) zeichnet
-// zwar, ist auf dunklen Waenden aber praktisch unsichtbar (mittlere Helligkeit
-// im Sprite-Fenster 12.0 -> 14.4 von 255). Deshalb TE_SPRITE, additiv und mit
-// Helligkeit 200. Sprite: smoke.spr statt smokepuff.spr — smokepuff zeichnet
-// im Client-Pfad nachweislich nicht (#926), smoke.spr ist der hellste
-// Kandidat (mean 82,1 gegen Hintergrund 35 im Mittelfenster).
-void UTIL_WallPuff(const Vector& vecOrigin, const Vector& vecNormal)
+// Server-Entities (env_sprite) statt Temp-Entities: CL_TempEntAddEntity verwirft
+// Temp-Sprites im freien Raum ueber TriBoxInPVS (#930), der Entity-Renderer
+// cullt per Frustum und zeichnet auch dicht vor dem Auge.
+//
+// Sprite/Sprite-Inhalt stammen aus dem Retail-Client bdef (CSmokePuff,
+// FUN_1003d1b0): weiche 64x64-Wolke aus sprites/smokecloud.spr, Alphablending,
+// vier Partikel je Aufruf mit Zufallsgeschwindigkeit je Achse. Der frueher
+// benutzte smoke.spr hat in Frame 0 ein hartkantiges Quadrat und wirkte
+// "weiss und eckig" (Nutzerbefund 2026-11-21).
+static void UTIL_SmokeCloudParticle(const Vector& vecPos, const Vector& vecVel,
+	float flScale, int iAlpha, float flFrameRate, float flLifetime)
 {
-	if (g_sModelIndexSmokeCloud <= 0)
+	if (g_sModelIndexSmokeCloudSpr <= 0)
 		return;
 
-	// Abweichung (Nutzerbefund 2026-11-21): TE_SPRITE zeichnete additiv in
-	// Weiss und wirkte dadurch als weisser, eckiger Kasten. Jetzt ein
-	// Sprite-Entity mit Alphablending und grauer Farbe, das wie Rauch
-	// ausblendet (gleicher Weg wie der Muendungsrauch, Entity-Renderer).
-	CSprite* pPuff = CSprite::SpriteCreate("sprites/smoke.spr", vecOrigin, true);
+	CSprite* pParticle = CSprite::SpriteCreate("sprites/smokecloud.spr", vecPos, true);
 
-	if (pPuff != nullptr)
+	if (pParticle == nullptr)
+		return;
+
+	// Edikt verlinken: SpriteInit setzt pev->origin direkt, ohne SET_ORIGIN.
+	// Ohne Link versendet der Server das Entity nicht an den Client.
+	UTIL_SetOrigin(pParticle->pev, vecPos);
+
+	// Kein Farbtint (255,255,255) — die Wolke ist im Sprite bereits grau.
+	pParticle->SetTransparency(kRenderTransAlpha, 255, 255, 255, iAlpha, kRenderFxNone);
+	pParticle->pev->scale = flScale;
+	pParticle->pev->frame = 0;
+	pParticle->pev->velocity = vecVel;
+
+	// Frame-Folge: Expand(0,0) initialisiert m_lastTime (AnimateAndDie laesst
+	// es sonst uninitialisiert -> erster AnimateThink springt auf einen
+	// beliebigen Frame), danach animiert AnimateUntilDead und entfernt das
+	// Partikel am Ende der Lebensdauer.
+	pParticle->Expand(0.0f, 0.0f);
+	pParticle->pev->framerate = flFrameRate;
+	pParticle->SetThink(&CSprite::AnimateUntilDead);
+	pParticle->pev->dmgtime = gpGlobals->time + flLifetime;
+	pParticle->pev->nextthink = gpGlobals->time;
+}
+
+void UTIL_WallPuff(const Vector& vecOrigin, const Vector& vecNormal)
+{
+	if (g_sModelIndexSmokeCloudSpr <= 0)
+		return;
+
+	for (int i = 0; i < 4; ++i)
 	{
-		UTIL_SetOrigin(pPuff->pev, vecOrigin);
-		pPuff->SetTransparency(kRenderTransAlpha, 190, 190, 190, 200, kRenderFxNone);
-		pPuff->pev->scale = 0.3f;
-		pPuff->pev->frame = 0;
-		pPuff->Expand(0.5f, 320.0f);
-		pPuff->pev->velocity = vecNormal * 30.0f;
+		const Vector vecPos = vecOrigin + Vector(RANDOM_FLOAT(-6.0f, 6.0f),
+			RANDOM_FLOAT(-6.0f, 6.0f), RANDOM_FLOAT(-6.0f, 6.0f));
+		const Vector vecVel = vecNormal * RANDOM_FLOAT(18.0f, 34.0f)
+			+ Vector(RANDOM_FLOAT(-22.0f, 22.0f), RANDOM_FLOAT(-22.0f, 22.0f),
+				RANDOM_FLOAT(-8.0f, 22.0f));
+
+		UTIL_SmokeCloudParticle(vecPos, vecVel, RANDOM_FLOAT(0.22f, 0.34f), 190, 24.0f, 1.8f);
 	}
 
 	static int s_iWallPuffLog = 0;
 
 	if (s_iWallPuffLog < 6)
 	{
-		ALERT(at_aiconsole, "[puff] env_sprite model=%d at %.0f %.0f %.0f\n",
-			(int)g_sModelIndexSmokeCloud, vecOrigin.x, vecOrigin.y, vecOrigin.z);
+		ALERT(at_aiconsole, "[puff] smokecloud partikel=4 model=%d at %.0f %.0f %.0f\n",
+			(int)g_sModelIndexSmokeCloudSpr, vecOrigin.x, vecOrigin.y, vecOrigin.z);
 		s_iWallPuffLog++;
 	}
 }
@@ -2923,19 +2950,16 @@ void UTIL_WallPuffAtTrace(const Vector& vecSrc, const Vector& vecDir)
 	UTIL_WallPuff(tr.vecEndPos + tr.vecPlaneNormal * 2.0f, tr.vecPlaneNormal);
 }
 
-// Muendungsrauch: kurzlebiges env_sprite mit smoke.spr, weil der Engine-Rauch
-// (TE_SMOKE) bewusst dunkelgrau ist und an der Waffe vor dunklem Hintergrund
-// kaum auffaellt. smokepuff.spr zeichnet im Client-Pfad nicht (#926).
-// TE_SPRITE schied aus: CL_TempEntAddEntity verwirft Temp-Sprites ueber
-// TriBoxInPVS(origin + model->mins/maxs), und der Mündungspunkt liegt im
-// freien Raum vor dem Auge (#930). Der Entity-Renderer cullt dagegen per
-// Frustum (R_CullBox) und zeichnet dort zuverlaessig.
-// Drosselung 0.12 s wie im alten Client-Helfer.
+// Muendungsrauch: vier Partikel derselben CSmokePuff-Wolke, dichter und
+// kleiner als der Wandpuff. TE_SPRITE schied aus, weil CL_TempEntAddEntity
+// Temp-Sprites im freien Raum ueber TriBoxInPVS verwirft (#930); der
+// Entity-Renderer cullt per Frustum (R_CullBox) und zeichnet dort
+// zuverlaessig. Drosselung 0.12 s wie im alten Client-Helfer.
 void UTIL_MuzzleSmoke(const Vector& vecSrc, const Vector& vecDir)
 {
 	static float s_flNextMuzzleSmoke = 0.0f;
 
-	if (g_sModelIndexSmokeCloud <= 0)
+	if (g_sModelIndexSmokeCloudSpr <= 0)
 		return;
 
 	if (gpGlobals->time < s_flNextMuzzleSmoke)
@@ -2943,46 +2967,38 @@ void UTIL_MuzzleSmoke(const Vector& vecSrc, const Vector& vecDir)
 
 	s_flNextMuzzleSmoke = gpGlobals->time + 0.12f;
 
-	// Muendungsposition: 26 Einheiten nach vorn, 8 unterhalb der Blickachse
-	// (die Weltwaffe sitzt unter dem Auge). "Unten" wird aus der Blickrichtung
-	// gebildet, damit es auch beim Blick nach oben/unten stimmt.
+	// Muendungsposition: 26 Einheiten nach vorn, 10 unterhalb und 3,5 rechts
+	// der Blickachse. Ohne Versatz landete die Wolke exakt auf dem Fadenkreuz
+	// (Messung 2026-11-30: Bbox-Mitte 399/218 bei Bildmitte 400/226) und
+	// verdeckte das Ziel; Retail zeichnet den Rauch an der Waffe.
 	Vector vecRight = CrossProduct(vecDir, Vector(0.0f, 0.0f, 1.0f));
 	if (vecRight.Length() < 0.01f)
 		vecRight = Vector(1.0f, 0.0f, 0.0f);
 	vecRight = vecRight.Normalize();
 
 	const Vector vecUp = CrossProduct(vecRight, vecDir).Normalize();
-	const Vector vecPos = vecSrc + vecDir * 26.0f - vecUp * 0.0f;  // DIAGNOSE
+	const Vector vecPos = vecSrc + vecDir * 26.0f - vecUp * 10.0f + vecRight * 3.5f;
 
-	// Kurzlebiges Sprite-Entity statt Temp-Entity: der Entity-Renderer cullt
-	// per Frustum und verwirft nicht ueber die Vorframe-PVS-Box (#930).
-	CSprite* pSmoke = CSprite::SpriteCreate("sprites/smoke.spr", vecPos, true);
-
-	if (pSmoke != nullptr)
+	for (int i = 0; i < 4; ++i)
 	{
-		// Edikt verlinken: SpriteInit setzt pev->origin direkt, ohne SET_ORIGIN.
-		// Ohne Link versendet der Server das Entity nicht an den Client.
-		UTIL_SetOrigin(pSmoke->pev, vecPos);
+		const Vector vecParticlePos = vecPos + Vector(RANDOM_FLOAT(-3.0f, 3.0f),
+			RANDOM_FLOAT(-3.0f, 3.0f), RANDOM_FLOAT(-3.0f, 3.0f));
+		// Drift bewusst flach bis leicht nach unten: mit positivem z-Anteil
+		// stieg die Wolke in ~1 s wieder auf Fadenkreuzhoehe (Messung
+		// 2026-11-30: Bbox y272..306 -> y233..281).
+		const Vector vecVel = vecDir * RANDOM_FLOAT(30.0f, 55.0f)
+			+ Vector(RANDOM_FLOAT(-12.0f, 12.0f), RANDOM_FLOAT(-12.0f, 12.0f),
+				RANDOM_FLOAT(-8.0f, 4.0f));
 
-		// Expand initialisiert m_lastTime (AnimateAndDie liesse es uninitialisiert,
-		// wodurch pev->frame negativ wird und das Sprite nicht zeichnet) und
-		// blendet das Sprite ueber renderamt aus, bis es sich selbst entfernt.
-		// Grau + Alphablending statt additivem Weiss (Nutzerbefund 2026-11-21).
-		pSmoke->SetTransparency(kRenderTransAlpha, 200, 200, 200, 220, kRenderFxNone);
-		// Skala 0.1 und Ausblenden in ~0,64 s (Expand-Framerate 400): bei 0.2
-		// deckte die Wolke die Bildmitte grossflaechig ab (Arbeitsvorschlag E, 1).
-		pSmoke->SetScale(0.1f);
-		pSmoke->pev->frame = 0;
-		pSmoke->Expand(0.15f, 400.0f);
-		pSmoke->pev->velocity = vecDir * 40.0f;
+		UTIL_SmokeCloudParticle(vecParticlePos, vecVel, RANDOM_FLOAT(0.10f, 0.18f), 200, 24.0f, 1.6f);
 	}
 
 	static int s_iMuzzleLog = 0;
 
 	if (s_iMuzzleLog < 4)
 	{
-		ALERT(at_aiconsole, "[muzzle] env_sprite model=%d at %.0f %.0f %.0f\n",
-			(int)g_sModelIndexSmokeCloud, vecPos.x, vecPos.y, vecPos.z);
+		ALERT(at_aiconsole, "[muzzle] smokecloud partikel=4 model=%d at %.0f %.0f %.0f\n",
+			(int)g_sModelIndexSmokeCloudSpr, vecPos.x, vecPos.y, vecPos.z);
 		s_iMuzzleLog++;
 	}
 }

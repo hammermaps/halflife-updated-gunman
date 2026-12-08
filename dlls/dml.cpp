@@ -503,6 +503,9 @@ public:
 	void ApplyCustomSetting(char option, int value) override;
 	void WeaponIdle() override;
 	bool ShouldWeaponIdle() override { return true; }
+	bool Save(CSave& save) override;
+	bool Restore(CRestore& restore) override;
+	static TYPEDESCRIPTION m_SaveData[];
 
 private:
 	CBaseEntity* FindLockOnTarget();
@@ -515,13 +518,37 @@ private:
 	bool m_bLockOnActive = false;
 	float m_flNextLockCheck = 0.0f;
 
-	// Auswahl aus dem Custom-Menue (cust_-Kommando). -1 = noch nicht gewaehlt,
-	// dann gelten weiter die Inventar-Flags aus PrimaryAttack.
-	int m_iSelPayload = -1;
-	int m_iSelDetonate = -1;
+	// Anpassungs-Zustand aus dem Custom-Menue. Retail CDml::Spawn setzt
+	// +0xc4/+0xc8/+0xcc/+0xd0 auf 1 und Deploy schickt sie als SliderX 9..12;
+	// ApplyCustomSetting (Vtable-Slot 68, 0x10082840) ordnet die Optionen so:
+	// '1' -> +0xc4 (Launch), '2' -> +0xc8 (Flightpath), '3' -> +0xcc (Detonate),
+	// '4' -> +0xd0 (Payload). -1 = noch nicht ueber das Menue gesetzt, dann
+	// gelten weiter die Inventar-Flags aus PrimaryAttack.
+	int m_iLaunchType = 1;     // +0xc4 (fired/targetted)
+	int m_iFlightpathType = 1; // +0xc8 (guided/homing/spiral)
+	int m_iDetonateType = -1;  // +0xcc (impact/proximity/timed/tripped)
+	int m_iPayloadType = -1;   // +0xd0 (explosive/cluster)
+	float m_flNextCustomSound = 0.0f; // Retail +0xb8-Drossel: 4 s.
+
+	// Retail +0xb4: 1, solange Flightpath = GUIDED (Wert 1); sonst 0 und der
+	// Ziel-Lock-Sprite wird freigegeben.
+	int m_iFlightpathGuided = 1;
+
+	void SendCustomSliders();
 };
 LINK_ENTITY_TO_CLASS(weapon_dml, CDml);
 LINK_ENTITY_TO_CLASS(weapon_mule, CDml);
+
+TYPEDESCRIPTION CDml::m_SaveData[] =
+	{
+		DEFINE_FIELD(CDml, m_iLaunchType, FIELD_INTEGER),
+		DEFINE_FIELD(CDml, m_iFlightpathType, FIELD_INTEGER),
+		DEFINE_FIELD(CDml, m_iDetonateType, FIELD_INTEGER),
+		DEFINE_FIELD(CDml, m_iPayloadType, FIELD_INTEGER),
+		DEFINE_FIELD(CDml, m_iFlightpathGuided, FIELD_INTEGER),
+	};
+
+IMPLEMENT_SAVERESTORE(CDml, CBasePlayerWeapon);
 
 void CDml::Spawn()
 {
@@ -568,7 +595,35 @@ bool CDml::GetItemInfo(ItemInfo* p)
 
 bool CDml::Deploy()
 {
-	return DefaultDeploy("models/v_dml.mdl", "models/p_crossbow.mdl", 0, "crossbow");
+	const bool bDeployed = DefaultDeploy("models/v_dml.mdl", "models/p_crossbow.mdl", 0, "crossbow");
+
+	// Retail CDml::Deploy (0x100825b0) schickt nach dem DefaultDeploy die vier
+	// SliderX-Werte 9..12, damit das DML-Panel im Client den Stand zeigt.
+	if (bDeployed)
+		SendCustomSliders();
+
+	return bDeployed;
+}
+
+void CDml::SendCustomSliders()
+{
+	if (!m_pPlayer)
+		return;
+
+	const struct { unsigned char iId; int iValue; } s_rgSliders[4] = {
+		{ 9, m_iLaunchType > 0 ? m_iLaunchType : 1 },
+		{ 10, m_iFlightpathType > 0 ? m_iFlightpathType : 1 },
+		{ 11, m_iDetonateType > 0 ? m_iDetonateType : 1 },
+		{ 12, m_iPayloadType > 0 ? m_iPayloadType : 1 },
+	};
+
+	for (int i = 0; i < 4; ++i)
+	{
+		MESSAGE_BEGIN(MSG_ONE, gmsgSliderX, nullptr, m_pPlayer->pev);
+		WRITE_BYTE(s_rgSliders[i].iId);
+		WRITE_BYTE(s_rgSliders[i].iValue);
+		MESSAGE_END();
+	}
 }
 
 // CORRECTION (2026-09-05): this class had no Holster() override at all
@@ -660,13 +715,13 @@ void CDml::PrimaryAttack()
 	pRocket->m_bGuided = pTarget != nullptr;
 	// Read the DML customization items' persistent flags (see
 	// dml_customization.cpp) - confirmed mechanism, see file header.
-	if (m_iSelPayload >= 0)
-		pRocket->m_iPayloadType = m_iSelPayload;
+	if (m_iPayloadType > 0)
+		pRocket->m_iPayloadType = m_iPayloadType;
 	else if (m_pPlayer->HasPlayerItemFromID(WEAPON_CUST_DMLPAYLOAD))
 		pRocket->m_iPayloadType = DML_PAYLOAD_CLUSTER;
 
-	if (m_iSelDetonate >= 0)
-		pRocket->m_iDetonateType = m_iSelDetonate;
+	if (m_iDetonateType > 0)
+		pRocket->m_iDetonateType = m_iDetonateType;
 	else if (m_pPlayer->HasPlayerItemFromID(WEAPON_CUST_DMLDETONATE) && pTarget)
 		pRocket->m_iDetonateType = DML_DETONATE_PROXIMITY;
 	pRocket->Spawn();
@@ -697,10 +752,40 @@ void CDml::PrimaryAttack()
 // Zeitzuender wirkungslos - die Rakete las nur die Inventar-Flags.
 void CDml::ApplyCustomSetting(char option, int value)
 {
+	if (value < 1 || value > 4)
+		return;
+
 	if (option == '1')
-		m_iSelPayload = value;
+	{
+		m_iLaunchType = value;
+	}
 	else if (option == '2')
-		m_iSelDetonate = value;
+	{
+		m_iFlightpathType = value;
+		m_iFlightpathGuided = (value == 1) ? 1 : 0;
+	}
+	else if (option == '3')
+	{
+		m_iDetonateType = value;
+	}
+	else if (option == '4')
+	{
+		m_iPayloadType = value;
+	}
+
+	// Retail 0x10082840 spielt "weapons/dml_customize.wav" hoechstens alle 4 s
+	// (Pitch 0.95..1.0, Kanal 0x5d + Zufall 0..14).
+	if (m_pPlayer && gpGlobals->time > m_flNextCustomSound)
+	{
+		// EMIT_SOUND_DYN dieses SDK kennt keinen separaten Pitch-Parameter; der
+		// Retail-Zufall 0.95..1.0 ist deshalb nicht abgebildet.
+		EMIT_SOUND_DYN(m_pPlayer->edict(), CHAN_ITEM + 1,
+			"weapons/dml_customize.wav", 1.0, ATTN_NORM, 0,
+			100 + RANDOM_LONG(0, 14));
+		m_flNextCustomSound = gpGlobals->time + 4.0f;
+	}
+
+	SendCustomSliders();
 }
 
 // Retail CDml::Reload ist im Vtable-Slot 88 unter 0x100835a0 vorhanden (siehe
