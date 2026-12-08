@@ -92,6 +92,7 @@ Die Dateien sind nach Map oder Gegnergruppe benannt, nicht nach Klassen:
 | Datei | Inhalt |
 | --- | --- |
 | [`docs/build-targets.md`](docs/build-targets.md) | Build-Ziele für GoldSrc und Xash3D, CLion-Targets, Ausgabepfade |
+| [`docs/entity-class-refactor-plan.md`](docs/entity-class-refactor-plan.md) | Entwicklungsplan zur Entity-pro-Klasse-Aufteilung und Gunman-Basisklassen |
 | [`docs/mod-staging.md`](docs/mod-staging.md) | Aufbau des lauffähigen Mod-Baums (`out/mod`), Quelldaten, WAD-Packen |
 | [`docs/sprite-tools.md`](docs/sprite-tools.md) | Python-Werkzeug `spr_tool.py` für das GoldSrc-SPR-Format |
 | [`docs/steam-detail-textures.md`](docs/steam-detail-textures.md) | Erzeugung von Detail-Texturen für Steam/GoldSrc |
