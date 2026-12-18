@@ -4,6 +4,12 @@
 
 > Note: this update has not been released yet.
 
+### Gunman Chronicles SDK changes (December 2026)
+
+* Ported retail monster initialization and corpse behavior, including `spawndeadpose` handling and scripted-sequence completion fixes.
+* Restored Gator, Beak and Tube NPC behavior, including their schedules, attacks, sounds and Tube mental-health logic; corrected scientist setup and ranged attacks.
+* Added Xash3D step-entity interpolation support to smooth monster movement, and restored the Rustgunner eye glow during speech.
+
 ### Bug fixes
 
 * Added missing client side event for `func_vehicle` sounds

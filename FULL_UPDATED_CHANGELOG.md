@@ -25,6 +25,13 @@ The following entries document Gunman-specific ports and fixes added on top of t
 * Refined Rustbot's eye attachment, beam, bodygroup lock and sounds; added smoke and puff alpha blending.
 * Added `gm_test_list`, `gm_test_wpn`, `gm_test_custom` and `gm_test_attack2` controls for repeatable HUD and weapon checks.
 
+### Monster behavior and engine integration
+
+* Ported retail monster initialization and save-state behavior, including dead-pose spawning, corpse animation shutdown and `m_tLastTimeHurt` initialization. Fixed looping scripted sequences that could complete early or fail to trigger their targets.
+* Restored Gator combat schedules, visibility and bite reactions; Beak death, alert, idle and pain sounds plus schedule lookup; and Tube turning, sound precaching and mental-health-driven suicide behavior.
+* Corrected Scientist collision bounds, health initialization, attack setup and pain-state saving. Updated friendly Gunner eye glow to remain lit while either Gunner speaks.
+* Enabled Xash3D `ENGINE_STEP_POSHISTORY_LERP` through the server physics interface so `MOVETYPE_STEP` monsters interpolate between server updates.
+
 The Half-Life Updated 1.1.0 changelog follows.
 
 ## Weapons
