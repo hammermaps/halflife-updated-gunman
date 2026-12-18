@@ -950,6 +950,14 @@ public:
 	bool Save(CSave& save) override;
 	bool Restore(CRestore& restore) override;
 	static TYPEDESCRIPTION m_SaveData[];
+	// Retail sound overrides: DeathSound slot 133 @0x100c06b0 (die1/die2),
+	// AlertSound slot 134 @0x100c0600 (alert1), IdleSound slot 135 @0x100c05a0
+	// (1/6 chance suffer.wav), PainSound slot 136 @0x100c0640 (pain1/pain2 with
+	// m_tNextSoundTime cooldown time+1.0, voice channel 2, vol 1.0, attn 0.8).
+	void DeathSound() override;
+	void AlertSound() override;
+	void IdleSound() override;
+	void PainSound() override;
 	int Classify() override { return CLASS_PLAYER_ALLY; }
 	// CORRECTION (2026-09-05): missing SetYawSpeed() override, same
 	// root cause/fix as CFriendlyGunman (human_gunman.cpp) - see
@@ -970,6 +978,7 @@ public:
 	// Retail StartTask @0x100c0d70, RunTask @0x100c1520, GetScheduleOfType @0x100c18d0, GetSchedule @0x100c1750.
 	void StartTask(Task_t* pTask) override;
 	void RunTask(Task_t* pTask) override;
+	Schedule_t* ScheduleFromName(const char* pName) override;
 	Schedule_t* GetScheduleOfType(int Type) override;
 	Schedule_t* GetSchedule() override;
 
@@ -1016,6 +1025,35 @@ TYPEDESCRIPTION CBeak::m_SaveData[] = {
 	DEFINE_FIELD(CBeak, m_fStam, FIELD_FLOAT),
 };
 IMPLEMENT_SAVERESTORE(CBeak, CBaseMonster);
+
+void CBeak::DeathSound()
+{
+	EMIT_SOUND_DYN(edict(), CHAN_VOICE,
+		RANDOM_LONG(0, 1) == 0 ? "beak/die1.wav" : "beak/die2.wav",
+		1.0f, 0.8f, 0, m_iVoicePitch);
+}
+
+void CBeak::AlertSound()
+{
+	EMIT_SOUND_DYN(edict(), CHAN_VOICE, "beak/alert1.wav", 1.0f, 0.8f, 0, m_iVoicePitch);
+}
+
+void CBeak::IdleSound()
+{
+	if (RANDOM_LONG(0, 5) != 0)
+		return;
+	EMIT_SOUND_DYN(edict(), CHAN_VOICE, "beak/suffer.wav", 1.0f, 0.8f, 0, m_iVoicePitch);
+}
+
+void CBeak::PainSound()
+{
+	if (m_tNextSoundTime >= gpGlobals->time)
+		return;
+	EMIT_SOUND_DYN(edict(), CHAN_VOICE,
+		RANDOM_LONG(0, 1) == 0 ? "beak/pain1.wav" : "beak/pain2.wav",
+		1.0f, 0.8f, 0, m_iVoicePitch);
+	m_tNextSoundTime = gpGlobals->time + 1.0f;
+}
 
 void CBeak::Spawn()
 {
@@ -1281,6 +1319,19 @@ void CBeak::StartTask(Task_t* pTask)
 {
 	switch (pTask->iTask)
 	{
+	case TASK_DIE:
+		// Retail CBeak::StartTask @0x100c0daa (jump-table task 0x4c): base
+		// dispatch sets TASKSTATUS_RUNNING, then RouteClear(), forced
+		// ACT_DIEVIOLENT (0x27), deadflag DEAD_DYING, solid SOLID_NOT.
+		// Base CBaseMonster::StartTask would use GetDeathActivity() and keep
+		// solid.
+		m_iTaskStatus = TASKSTATUS_RUNNING;
+		RouteClear();
+		m_IdealActivity = ACT_DIEVIOLENT;
+		pev->deadflag = DEAD_DYING;
+		pev->solid = SOLID_NOT;
+		break;
+
 	case TASK_MELEE_ATTACK1:
 		m_iTaskStatus = TASKSTATUS_RUNNING;
 		EMIT_SOUND_DYN(edict(), CHAN_WEAPON, "beak/attack1.wav", 1.0f, 0.8f, 0, m_iVoicePitch);
@@ -1453,6 +1504,24 @@ void CBeak::RunTask(Task_t* pTask)
 
 	if (!HasConditions(bits_COND_TASK_FAILED))
 		TaskComplete();
+}
+
+Schedule_t* CBeak::ScheduleFromName(const char* pName)
+{
+	// Retail CBeak::ScheduleFromName @0x100c0570 searches the 7-entry table
+	// at 0x1012d218 (in this order; duplicate "Failed with PVS" resolves to
+	// the first entry, the 0x12a00 mask schedule).
+	static Schedule_t* const tables[] = {
+		&slBeakJumpMelee[0], &slBeakEat[0], &slBeakPretendEat[0],
+		&slBeakLookAround[0], &slBeakUrgent[0], &slBeakFailEnemy[0],
+		&slBeakFailPvs[0],
+	};
+	for (Schedule_t* pSched : tables)
+	{
+		if (pSched->pName && FStrEq(pName, pSched->pName))
+			return pSched;
+	}
+	return CBaseMonster::ScheduleFromName(pName);
 }
 
 Schedule_t* CBeak::GetScheduleOfType(int Type)

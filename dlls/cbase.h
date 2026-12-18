@@ -58,6 +58,12 @@ extern "C" DLLEXPORT int GetEntityAPI(DLL_FUNCTIONS* pFunctionTable, int interfa
 extern "C" DLLEXPORT int GetEntityAPI2(DLL_FUNCTIONS* pFunctionTable, int* interfaceVersion);
 extern "C" DLLEXPORT int GetNewDLLFunctions(NEW_DLL_FUNCTIONS* pFunctionTable, int* interfaceVersion);
 
+// Xash3D extended physics interface: lets the game DLL request engine features
+// (host.features) via SV_CheckFeatures. We only use it to request
+// ENGINE_STEP_POSHISTORY_LERP so MOVETYPE_STEP monsters are interpolated by the
+// client between their 10 Hz server thinks instead of visibly stepping.
+extern "C" DLLEXPORT int Server_GetPhysicsInterface(int interfaceVersion, void* pApi, void* pPhysFuncs);
+
 /**
 *	@brief HACKHACK -- this is a hack to keep the node graph entity from "touching" things (like triggers)
 *	while it builds the graph

@@ -139,6 +139,42 @@ int GetNewDLLFunctions(NEW_DLL_FUNCTIONS* pFunctionTable, int* interfaceVersion)
 	memcpy(pFunctionTable, &gNewDLLFunctions, sizeof(gNewDLLFunctions));
 	return 1;
 }
+
+// Prefix of Xash3D's physics_interface_t (engine/physint.h, version 6).
+// Only the leading fields are needed; the engine zero-initialises the rest.
+struct XashPhysicsInterfaceHead
+{
+	int version;
+	void* SV_CreateEntity;
+	void* SV_PhysicsEntity;
+	void* SV_LoadEntities;
+	void* SV_UpdatePlayerBaseVelocity;
+	void* SV_AllowSaveGame;
+	void* SV_TriggerTouch;
+	unsigned int (*SV_CheckFeatures)(void);
+};
+
+static unsigned int XashSV_CheckFeatures(void)
+{
+	// ENGINE_STEP_POSHISTORY_LERP: interpolate MOVETYPE_STEP entities on the
+	// client from position history. Without it Xash only copies curstate at
+	// each 10 Hz server think, so walking monsters visibly jump every 0.1 s.
+	return (1U << 31);
+}
+
+int Server_GetPhysicsInterface(int interfaceVersion, void* pApi, void* pPhysFuncs)
+{
+	(void)pApi;
+
+	if (interfaceVersion != 6 || pPhysFuncs == nullptr)
+		return 0;
+
+	XashPhysicsInterfaceHead* head = (XashPhysicsInterfaceHead*)pPhysFuncs;
+	memset(head, 0, sizeof(*head));
+	head->version = 6;
+	head->SV_CheckFeatures = XashSV_CheckFeatures;
+	return 1;
+}
 }
 
 

@@ -131,7 +131,9 @@ public:
 
 	float m_flLastYawTime;
 
-	bool m_AllowItemDropping = true;
+	// Retail CBaseMonster save table field 38 (offset 0xc0, FIELD_TIME):
+	// MonsterInit initializes it to gpGlobals->time + 60.0.
+	float m_tLastTimeHurt;
 
 	bool Save(CSave& save) override;
 	bool Restore(CRestore& restore) override;
@@ -172,7 +174,7 @@ public:
 	// consults (blood color, capabilities, movetype, field of view). 0 = no profile.
 	virtual int MonsterProfile() { return 0; }
 	virtual void MonsterInit();
-	virtual void MonsterInitDead(); // Call after animation/pose is set up
+	virtual void MonsterInitDead(bool bSkipActivityReset = false); // Call after animation/pose is set up
 	virtual void BecomeDead();
 	void EXPORT CorpseFallThink();
 

@@ -555,14 +555,14 @@ void CBaseMonster::RunTask(Task_t* pTask)
 	}
 	case TASK_PLAY_SCRIPT:
 	{
-		// Eine schleifende Sequenz (STUDIO_LOOPING, z.B. dock#idle/repair#idle)
-		// ist nie "fertig": DispatchAnimEvents setzt m_fSequenceFinished durch
-		// seine 0.1s-Vorschau schon bis zu 0.1s vor dem Loop-Wrap. Fuer
-		// scripted_sequence wuerde SequenceDone dann jedes Mal CineCleanup +
-		// Neustart mit pev->frame=0 ausloesen; die Animation springt sichtbar
-		// an den Anfang zurueck und wiederholt sich. Nicht-schleifende
-		// Script-Sequenzen bleiben unveraendert.
-		if (m_fSequenceFinished && !m_fSequenceLoops)
+		// Retail fires SequenceDone when the current script sequence finishes.
+		// For STUDIO_LOOPING script sequences (dock#idle, repair#idle,
+		// general#idle on end2) StudioFrameAdvance marks m_fSequenceFinished
+		// exactly at the wrap; DispatchAnimEvents no longer promotes the 0.1 s
+		// preview to finished for looping sequences, so target chains
+		// (script1 -> script2, grandeidle -> grandebite) progress at loop end
+		// without an early frame=0 restart.
+		if (m_fSequenceFinished)
 		{
 			m_pCine->SequenceDone(this);
 		}

@@ -28,15 +28,15 @@
 // fixed weapon-type bitmask field set to the constant 0x10 (one of
 // the confirmed 1/2/4/0x10/0x40/0x80 values from the shared
 // schedule-selection switch documented in
-// findings/entities/human_bandit_base_class.md; the exact relationship
-// between this weapon-mode bit and additional ranged attacks remains open).
+// findings/entities/human_bandit_base_class.md: 0x10 selects the same
+// HB_SCHED_RANGE_ROCKET branch as mode 2 (CHumanBase::GetScheduleOfType),
+// whose TASK_RANGE_ATTACK1 plays this class's shoot sequence/event 1).
 //
 // HandleAnimEvent: event 1 throws one of four chemical-grenade variants and
-// resets its cooldown. Events 4/5 enter the shared
-// short-range trace helper and ultimately use DAT_10136f4c; its exact
-// parameter reconstruction remains open. All other events delegate to
-// the generic monster handler. No other concrete ranged attack is inferred
-// from the shared Precache tail.
+// resets its cooldown. Events 4/5 run CheckTraceHullAttack (64 units, 10
+// damage, DMG_SLASH) with the Retail TraceBleed skill value and bustflesh
+// sound; all other events delegate to the generic monster handler. No other
+// concrete ranged attack is inferred from the shared Precache tail.
 //=========================================================
 
 #include "extdll.h"
@@ -114,6 +114,10 @@ public:
 	bool CheckMeleeAttack1(float flDot, float flDist) override;
 	bool InfiniteAmmo() override { return true; }
 	bool CanFireRange2() override { return false; }
+	// Retail slots 143/139 @0x100adca0 / @0x100adc80: xor eax,eax;ret and empty
+	// ret. The Scientist cannot crouch and never enters the shared Crouch path.
+	bool CanCrouch() override { return false; }
+	void Crouch() override {}
 	// Retail virtual slot 126 returns attachment 0 as the scientist's gun
 	// origin; the generic CBaseMonster fallback (origin + view_ofs) differs.
 	Vector GetGunPosition() override;
@@ -121,9 +125,11 @@ public:
 private:
 	void ThrowChemGrenade();
 	void PainSound();
-	bool m_fHasGun = true;		 // Retail +0x2f4: Chemgun noch am Koerper (wird beim Tod abgeworfen)
-	float m_flNextPainTime = 0; // Retail +0x2f8
-	int m_iThrowType = 0;		 // Retail +0x314 (Wurfart 0..3 der Chemie-Granate)
+	// Field names follow the six-entry Retail save descriptor at 0x1012b720.
+	bool m_bHasAmmo = true;		// Retail +0x2f4: Chemgun noch am Koerper (wird beim Tod abgeworfen)
+	float m_painTime = 0;		// Retail +0x2f8
+	float m_fearTime = 0;		// Retail +0x2fc: im Scientist-Codepfad nur Beschreibung, kein belegter Leser
+	int m_iThrowType = 0;		// Retail +0x314 (Wurfart 0..3 der Chemie-Granate)
 };
 LINK_ENTITY_TO_CLASS(monster_human_scientist, CHumanScientist);
 
@@ -141,8 +147,9 @@ Vector CHumanScientist::GetGunPosition()
 // the six retail descriptors contain no corresponding throw-variant field.
 TYPEDESCRIPTION CHumanScientist::m_SaveData[] =
 {
-	DEFINE_FIELD(CHumanScientist, m_fHasGun, FIELD_BOOLEAN),
-	DEFINE_FIELD(CHumanScientist, m_flNextPainTime, FIELD_TIME),
+	DEFINE_FIELD(CHumanScientist, m_bHasAmmo, FIELD_BOOLEAN),
+	DEFINE_FIELD(CHumanScientist, m_painTime, FIELD_TIME),
+	DEFINE_FIELD(CHumanScientist, m_fearTime, FIELD_TIME),
 };
 IMPLEMENT_SAVERESTORE(CHumanScientist, CHumanBase);
 
@@ -151,23 +158,27 @@ void CHumanScientist::Spawn()
 	Precache();
 
 	SET_MODEL(ENT(pev), "models/evil_scientist.mdl");
-	// Blutfarbe 247 kommt aus der Profiltabelle (MonsterProfile() = 25); Retail setzt +0x238 im Spawn nicht.
-	// Retail setzt erst sk_scientist_h; MonsterInit kopiert das nach max_health.
-	// Danach verdoppelt Retail nur health, max_health bleibt beim einfachen Skillwert.
+	// Retail @0x100b1e50 setzt vor MonsterInit Solid und Box; danach folgen
+	// Health-Vorbelegung, Verdopplung vor MonsterInit (max_health = 2*Skillwert)
+	// und erst dann HumanInit.
+	pev->solid = SOLID_SLIDEBOX;
 	pev->health = gSkillData.scientistHealth;
+	UTIL_SetSize(pev, Vector(-16, -16, 0), Vector(16, 16, 72));
 	pev->weapons = 0x10;
 	m_flNextGrenadeCheck = gpGlobals->time;
 	m_fThrowGrenade = false;
 	m_iThrowType = RANDOM_LONG(0, 3);
-	m_fHasGun = true;
-	m_flNextPainTime = gpGlobals->time;
-
-	// Retail ruft MonsterInit (Slot 67) vor dem Menschen-Init @0x100aa080.
-	pev->view_ofs = Vector(0, 0, 50); // nur gegen die SDK-Warnung; Retail setzt es erst nach MonsterInit
-	MonsterInit();
-	// Retail FUN_100b1e50 verdoppelt health nach MonsterInit, nicht max_health.
+	m_bHasAmmo = true;
+	m_painTime = gpGlobals->time;
+	// Retail verdoppelt health vor MonsterInit; MonsterInit kopiert den
+	// verdoppelten Wert nach max_health.
 	pev->health = gSkillData.scientistHealth * 2.0f;
+
+	MonsterInit();
 	HumanInit();
+	// HumanInit setzt den (in Retail separaten) CHumanBase-Cooldown auf
+	// time+1; der Scientist-eigene +0x300 bleibt in Retail auf Spawn-time.
+	m_flNextGrenadeCheck = gpGlobals->time;
 	pev->view_ofs = Vector(0, 0, 50); // Retail Spawn @0x100b1e50: 0x42480000
 }
 
@@ -230,6 +241,7 @@ void CHumanScientist::Precache()
 	PrecacheModel("models/shotgunshell.mdl");
 	PrecacheModel("models/humanskull.mdl");
 	PrecacheModel("models/hgibs.mdl");
+	PrecacheModel("sprites/zbeam5.spr");
 	PrecacheModel("sprites/gibhuman.spr");
 	PrecacheModel("sprites/gorebot.spr");
 	PrecacheEvent(1, "events/monstershotgun.sc");
@@ -350,13 +362,13 @@ void CHumanScientist::HandleAnimEvent(MonsterEvent_t* pEvent)
 // keiner/liegend/Skript/Totstellen.
 void CHumanScientist::PainSound()
 {
-	if (m_flNextPainTime > gpGlobals->time || !IsAlive())
+	if (m_painTime > gpGlobals->time || !IsAlive())
 		return;
 	if (m_MonsterState == MONSTERSTATE_NONE || m_MonsterState == MONSTERSTATE_PRONE || m_MonsterState == MONSTERSTATE_SCRIPT ||
 		m_MonsterState == MONSTERSTATE_PLAYDEAD)
 		return;
 
-	m_flNextPainTime = gpGlobals->time + RANDOM_FLOAT(0.5f, 0.75f);
+	m_painTime = gpGlobals->time + RANDOM_FLOAT(0.5f, 0.75f);
 	static const char* const pPainSounds[] = {"gscientist/hurtmask1.wav", "gscientist/hurtmask2.wav", "gscientist/hurtmask3.wav", "gscientist/hurtmask4.wav"};
 	EMIT_SOUND_DYN(ENT(pev), CHAN_VOICE, pPainSounds[RANDOM_LONG(0, 3)], 1.0f, ATTN_NORM, 0, 100);
 }
@@ -371,9 +383,9 @@ bool CHumanScientist::TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker
 // Retail @0x100b2a00 (Slot 13): einmalig die Chemgun abwerfen (Koerpergruppe 3 -> 1), dann das uebliche Killed.
 void CHumanScientist::Killed(entvars_t* pevAttacker, int iGib)
 {
-	if (m_fHasGun)
+	if (m_bHasAmmo)
 	{
-		m_fHasGun = false;
+		m_bHasAmmo = false;
 		SetBodygroup(3, 1);
 		Vector vecOrigin, vecAngles;
 		GetAttachment(0, vecOrigin, vecAngles);

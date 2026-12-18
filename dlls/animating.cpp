@@ -56,6 +56,10 @@ float CBaseAnimating::StudioFrameAdvance(float flInterval)
 	if (0 == pev->animtime)
 		flInterval = 0.0;
 
+	// m_fSequenceFinished describes the frame advance of THIS call.  It must
+	// not stay set from the previous frame when no wrap happened.
+	m_fSequenceFinished = false;
+
 	pev->frame += flInterval * m_flFrameRate * pev->framerate;
 	pev->animtime = gpGlobals->time;
 
@@ -153,9 +157,18 @@ void CBaseAnimating::DispatchAnimEvents(float flInterval)
 	float flEnd = pev->frame + flInterval * m_flFrameRate * pev->framerate;
 	m_flLastEventCheck = pev->animtime + flInterval;
 
-	m_fSequenceFinished = false;
-	if (flEnd >= 256 || flEnd <= 0.0)
-		m_fSequenceFinished = true;
+	// Looping sequences: StudioFrameAdvance already set m_fSequenceFinished
+	// exactly when the frame wrapped.  The 0.1 s look-ahead below must not
+	// promote an early preview to "finished", otherwise a scripted_sequence
+	// fires its target ~0.1 s before the loop end and visibly restarts early
+	// (CITY1A chain) or never fires if RunTask suppresses loops (end2
+	// general/grande eat transition).
+	if (!m_fSequenceLoops)
+	{
+		m_fSequenceFinished = false;
+		if (flEnd >= 256 || flEnd <= 0.0)
+			m_fSequenceFinished = true;
+	}
 
 	int index = 0;
 

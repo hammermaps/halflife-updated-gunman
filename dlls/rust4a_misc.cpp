@@ -589,7 +589,7 @@ void CGunnerFriendly::PrescheduleThink()
 	// Retail slot 117 @0x100bf430 checks player 1 against the gunner's
 	// forward hemisphere. There is no distance gate: the normalized
 	// player direction must have a positive dot product with v_forward.
-	m_eyeBrightness = 0;
+	m_eyeBrightness = (gpGlobals->time < m_flEyeTalkUntil) ? 200 : 0;
 	CBaseEntity* pPlayer = UTIL_PlayerByIndex(1);
 	if (pPlayer && pPlayer->pev)
 	{
@@ -785,8 +785,9 @@ void CGunner::PlayScriptedSentence(const char* pszSentence, float duration, floa
 	bool bConcurrent, CBaseEntity* pListener)
 {
 	CBaseMonster::PlayScriptedSentence(pszSentence, duration, volume, attenuation, bConcurrent, pListener);
-	if (FStrEq(STRING(pev->classname), "monster_rustgunr"))
-		m_flEyeTalkUntil = gpGlobals->time + duration;
+	// Spielerwunsch 2026-12-18: Das AI-Auge soll bei jeder Sprachzeile
+	// aufleuchten - auch beim freundlichen Gunner (Gespraech auf end2).
+	m_flEyeTalkUntil = gpGlobals->time + duration;
 }
 
 bool CGunner::TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType)

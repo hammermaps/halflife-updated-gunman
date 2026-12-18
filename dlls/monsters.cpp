@@ -104,9 +104,8 @@ TYPEDESCRIPTION CBaseMonster::m_SaveData[] =
 
 		DEFINE_FIELD(CBaseMonster, m_scriptState, FIELD_INTEGER),
 		DEFINE_FIELD(CBaseMonster, m_pCine, FIELD_CLASSPTR),
-		DEFINE_FIELD(CBaseMonster, m_flCineGraceEnd, FIELD_TIME),
-		DEFINE_FIELD(CBaseMonster, m_AllowItemDropping, FIELD_BOOLEAN),
-};
+		DEFINE_FIELD(CBaseMonster, m_tLastTimeHurt, FIELD_TIME),
+	};
 
 //IMPLEMENT_SAVERESTORE( CBaseMonster, CBaseToggle );
 bool CBaseMonster::Save(CSave& save)
@@ -614,8 +613,9 @@ void CBaseMonster::MonsterThink()
 //=========================================================
 void CBaseMonster::MonsterUse(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value)
 {
-	//Don't do this because it can resurrect dying monsters
-	//m_IdealMonsterState = MONSTERSTATE_ALERT;
+	// Retail CBaseMonster::MonsterUse (export @0x10028380):
+	// mov DWORD PTR [ecx+0x144], 3 (m_IdealMonsterState = MONSTERSTATE_ALERT); ret 0x10
+	m_IdealMonsterState = MONSTERSTATE_ALERT;
 }
 
 //=========================================================
@@ -2179,6 +2179,25 @@ void CBaseMonster::MonsterInit()
 	pev->max_health = pev->health;
 	pev->deadflag = DEAD_NO;
 	m_IdealMonsterState = MONSTERSTATE_IDLE; // Assume monster will be idle, until proven otherwise
+	// Retail MonsterInit @0x1002af50 writes this+0xc0 (m_tLastTimeHurt) = time + 60.0.
+	m_tLastTimeHurt = gpGlobals->time + 60.0f;
+
+	// Retail MonsterInit @0x1002af50: KeyValue("spawndeadpose") stored the
+	// activity in m_IdealActivity and set marker bit 0x100 on pev->flags.
+	// In that case skip the living setup and enter the corpse path directly.
+	if ((pev->flags & 0x100) != 0)
+	{
+		if (m_IdealActivity == ACT_RESET)
+			m_IdealActivity = ACT_DIESIMPLE;
+
+		int iSequence = LookupActivity(m_IdealActivity);
+		if (iSequence == ACTIVITY_NOT_AVAILABLE)
+			iSequence = LookupActivity(ACT_DIESIMPLE);
+		pev->sequence = iSequence;
+		ResetSequenceInfo();
+		MonsterInitDead(true);
+		return;
+	}
 
 	m_IdealActivity = ACT_IDLE;
 
@@ -2527,16 +2546,17 @@ bool CBaseMonster::FindCover(Vector vecThreat, Vector vecViewOffset, float flMin
 						*/
 
 						return true;
-						}
-						}
-						}
-						}
-						}
-						ALERT(at_aiconsole, "[cover3] %s: keine Deckung (nodes=%d inRange=%d losBlocked=%d pathOk=%d min=%.0f max=%.0f myNode=%d threatNode=%d)\n",
-						STRING(pev->classname), WorldGraph.m_cNodes, iDbgInRange, iDbgBlocked, iDbgPathOk,
-						flMinDist, flMaxDist, iMyNode, iThreatNode);
-						return false;
-						}
+					}
+				}
+			}
+		}
+	}
+
+	ALERT(at_aiconsole, "[cover3] %s: keine Deckung (nodes=%d inRange=%d losBlocked=%d pathOk=%d min=%.0f max=%.0f myNode=%d threatNode=%d)\n",
+		STRING(pev->classname), WorldGraph.m_cNodes, iDbgInRange, iDbgBlocked, iDbgPathOk,
+		flMinDist, flMaxDist, iMyNode, iThreatNode);
+	return false;
+}
 
 
 //=========================================================
@@ -3201,9 +3221,15 @@ bool CBaseMonster::KeyValue(KeyValueData* pkvd)
 		m_iTriggerCondition = atoi(pkvd->szValue);
 		return true;
 	}
-	else if (FStrEq(pkvd->szKeyName, "allow_item_dropping"))
+	else if (FStrEq(pkvd->szKeyName, "spawndeadpose"))
 	{
-		m_AllowItemDropping = atoi(pkvd->szValue) != 0;
+		// Retail CBaseMonster::KeyValue @0x1002cb30: value -> m_IdealActivity
+		// (this+0x134); non-zero sets marker bit 0x100 on pev->flags (this+4 +
+		// 0x1a4), consumed by CBaseMonster::MonsterInit @0x1002af50.
+		m_IdealActivity = static_cast<Activity>(atoi(pkvd->szValue));
+		if (m_IdealActivity != ACT_RESET)
+			pev->flags |= 0x100;
+		return true;
 	}
 
 	return CBaseToggle::KeyValue(pkvd);
@@ -3455,28 +3481,49 @@ bool CBaseMonster::FCanActiveIdle()
 
 void CBaseMonster::CorpseFallThink()
 {
+	// Retail CBaseMonster::CorpseFallThink @0x1002d620:
+	// StudioFrameAdvance(0.0); if m_fSequenceFinished (this+0x34) -> set think
+	// NULL, pev->framerate = 0, return. Otherwise on FL_ONGROUND call
+	// SetSequenceBox() and UTIL_SetOrigin(), then always reschedule +0.1 s.
+	StudioFrameAdvance();
+
+	if (m_fSequenceFinished)
+	{
+		ALERT(at_aiconsole, "init dead: %s done initializing\n", STRING(pev->classname));
+		SetThink(NULL);
+		pev->framerate = 0;
+		return;
+	}
+
 	if ((pev->flags & FL_ONGROUND) != 0)
 	{
-		SetThink(NULL);
-
+		ALERT(at_aiconsole, "init dead: %s on ground\n", STRING(pev->classname));
+		ALERT(at_aiconsole, "(check for nodegraph generation)\n");
 		SetSequenceBox();
 		UTIL_SetOrigin(pev, pev->origin); // link into world.
 	}
-	else
-		pev->nextthink = gpGlobals->time + 0.1;
+
+	ALERT(at_aiconsole, "init dead: %s looping\n", STRING(pev->classname));
+	pev->nextthink = gpGlobals->time + 0.1;
 }
 
 // Call after animation/pose is set up
-void CBaseMonster::MonsterInitDead()
+// Retail MonsterInitDead (0x1002d710) takes a bool: when bSkipActivityReset is
+// true (spawndeadpose path) it keeps the sequence chosen by MonsterInit and
+// does not reset frame/framerate via ResetSequenceInfo().
+void CBaseMonster::MonsterInitDead(bool bSkipActivityReset)
 {
 	InitBoneControllers();
 
 	pev->solid = SOLID_BBOX;
 	pev->movetype = MOVETYPE_TOSS; // so he'll fall to ground
 
-	pev->frame = 0;
-	ResetSequenceInfo();
-	pev->framerate = 0;
+	if (!bSkipActivityReset)
+	{
+		pev->frame = 0;
+		ResetSequenceInfo();
+		pev->framerate = 0;
+	}
 
 	// Copy health
 	pev->max_health = pev->health;
@@ -3616,11 +3663,6 @@ CBaseEntity* CBaseMonster::DropItem(const char* pszItemName, const Vector& vecPo
 	if (!pszItemName)
 	{
 		ALERT(at_console, "DropItem() - No item name!\n");
-		return nullptr;
-	}
-
-	if (!m_AllowItemDropping)
-	{
 		return nullptr;
 	}
 

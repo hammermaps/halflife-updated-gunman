@@ -63,6 +63,7 @@
 #include "weapons.h"
 #include "skill.h"
 #include "saverestore.h"
+#include "soundent.h"
 #include "decals.h"
 
 //=========================================================
@@ -76,15 +77,44 @@ public:
 	void Precache() override;
 	void HandleAnimEvent(MonsterEvent_t* pEvent) override;
 	int Classify() override { return CLASS_ALIEN_MILITARY; }
-	// CORRECTION (2026-09-05): missing SetYawSpeed() override, same
-	// root cause/fix as CFriendlyGunman (human_gunman.cpp) - see
-	// findings/open_items_audit_2026-09-05.md.
-	void SetYawSpeed() override { pev->yaw_speed = (m_Activity == ACT_RUN) ? 90 : 70; }
+	bool Save(CSave& save) override;
+	bool Restore(CRestore& restore) override;
+	static TYPEDESCRIPTION m_SaveData[];
+	int ISoundMask() override;
+	void SetObjectCollisionBox() override;
+	bool CheckMeleeAttack1(float flDot, float flDist) override;
+	bool FVisible(CBaseEntity* pEntity) override;
+	void RunAI() override;
+	void SetYawSpeed() override;
+	Schedule_t* ScheduleFromName(const char* pName) override;
+	void StartTask(Task_t* pTask) override;
+	Schedule_t* GetScheduleOfType(int Type) override;
+	Schedule_t* GetSchedule() override;
+	void AlertSound() override;
+	void PainSound() override;
 
 private:
+	float m_flLastAttackTime = 0; // retail +0x270 (Save descriptor FIELD_TIME)
 	void AttackSound();
 };
 LINK_ENTITY_TO_CLASS(monster_gator, CGator);
+
+TYPEDESCRIPTION CGator::m_SaveData[] = {
+	DEFINE_FIELD(CGator, m_flLastAttackTime, FIELD_TIME),
+};
+IMPLEMENT_SAVERESTORE(CGator, CBaseMonster);
+
+// Retail schedule 0x0c "Gator Chase Enemy" (table 0x10125230):
+static Task_t tlGatorChaseEnemy[] = {
+	{TASK_SET_FAIL_SCHEDULE, (float)SCHED_IDLE_STAND},
+	{TASK_GET_PATH_TO_ENEMY, 0},
+	{TASK_RUN_PATH, 0},
+	{TASK_WAIT_FOR_MOVEMENT, 0},
+};
+static Schedule_t slGatorChaseEnemy[] = {
+	{tlGatorChaseEnemy, ARRAYSIZE(tlGatorChaseEnemy), 0x40130840, 0x30, "Gator Chase Enemy"},
+};
+
 
 void CGator::Spawn()
 {
@@ -118,7 +148,6 @@ void CGator::Precache()
 	PrecacheSound("gator/Gator_Footstep1.wav");
 	PrecacheSound("gator/Gator_Footstep2.wav");
 	PrecacheSound("gator/Gator_DieSimple.wav");
-	PrecacheSound("gator/die1.wav");
 }
 
 void CGator::AttackSound()
@@ -143,18 +172,147 @@ void CGator::HandleAnimEvent(MonsterEvent_t* pEvent)
 
 	case 7:
 		// Retail FUN_10071e10 intentionally falls through: its bite sound
-		// and the 72-unit slash are both emitted for animation event 7.
+		// (slot 131 = 0x10071b40) and the 72-unit slash are both emitted for
+		// animation event 7.
 		AttackSound();
 		[[fallthrough]];
 
 	case 8:
-		CheckTraceHullAttack(72.0f, gSkillData.gatorBiteDamage, DMG_SLASH);
+	{
+		CBaseEntity* pHurt = CheckTraceHullAttack(72.0f, gSkillData.gatorBiteDamage, DMG_SLASH);
+		// Retail calls victim->MyMonsterPointer() and then CGator slot 137
+		// (0x10071bb0), which plays Gator_BiteAttack_2_F0 on the victim's
+		// edict at CHAN_VOICE, vol 1.0, attn 0.8, pitch 100.
+		if (pHurt && pHurt->MyMonsterPointer())
+		{
+			EMIT_SOUND_DYN(ENT(pHurt->pev), CHAN_VOICE, "gator/Gator_BiteAttack_2_f0.wav",
+				1.0f, 0.8f, 0, 100);
+		}
 		break;
+	}
 
 	default:
 		CBaseMonster::HandleAnimEvent(pEvent);
 		break;
 	}
+}
+
+int CGator::ISoundMask()
+{
+	return bits_SOUND_COMBAT | bits_SOUND_WORLD | bits_SOUND_PLAYER |
+		bits_SOUND_DANGER | bits_SOUND_CARCASS | bits_SOUND_GARBAGE; // retail 0x5f
+}
+
+void CGator::SetObjectCollisionBox()
+{
+	pev->absmin = pev->origin + Vector(-48, -48, 0);
+	pev->absmax = pev->origin + Vector(48, 48, 32);
+}
+
+bool CGator::CheckMeleeAttack1(float flDot, float flDist)
+{
+	return flDist <= 64.0f && flDot >= 0.7f;
+}
+
+bool CGator::FVisible(CBaseEntity* pEntity)
+{
+	if (!pEntity)
+		return false;
+	if (FBitSet(pEntity->pev->flags, FL_NOTARGET))
+		return false;
+	// Retail CGator slot 119 (0x10071d80) returns 7: bit 0 makes the shared
+	// FVisible @0x10028130 skip its water-level rejection; the sight line
+	// itself runs from the caller's eyes to pEntity->Center().
+	TraceResult tr;
+	UTIL_TraceLine(pev->origin + pev->view_ofs, pEntity->Center(),
+		ignore_monsters, ignore_glass, ENT(pev), &tr);
+	return tr.flFraction == 1.0f;
+}
+
+void CGator::RunAI()
+{
+	CBaseMonster::RunAI();
+	if (m_hEnemy != nullptr && m_Activity == ACT_RUN)
+	{
+		const Vector delta = m_hEnemy->pev->origin - pev->origin;
+		if (delta.Length2D() < 256.0f)
+			pev->framerate = 1.25f; // 0x3fa00000
+	}
+}
+
+void CGator::SetYawSpeed()
+{
+	// Retail 0x10071da0: only ACT_TURN_LEFT (15) / ACT_TURN_RIGHT (16) use
+	// 75; all other activities (including ACT_RUN) use 60.
+	pev->yaw_speed = (m_Activity == ACT_TURN_LEFT || m_Activity == ACT_TURN_RIGHT) ? 75 : 60;
+}
+
+void CGator::AlertSound()
+{
+	EMIT_SOUND_DYN(edict(), CHAN_VOICE, "gator/Gator_SeePlayer_f0.wav", 1.0f, 0.8f, 0, 100);
+}
+
+void CGator::PainSound()
+{
+	EMIT_SOUND_DYN(edict(), CHAN_VOICE, "gator/Gator_Sflinch_F0.wav", 1.0f, 0.8f, 0, 100);
+}
+
+Schedule_t* CGator::ScheduleFromName(const char* pName)
+{
+	if (pName && FStrEq(pName, "Gator Chase Enemy"))
+		return &slGatorChaseEnemy[0];
+	return CBaseMonster::ScheduleFromName(pName);
+}
+
+void CGator::StartTask(Task_t* pTask)
+{
+	m_iTaskStatus = TASKSTATUS_RUNNING;
+	if (pTask->iTask != TASK_GET_PATH_TO_ENEMY)
+	{
+		CBaseMonster::StartTask(pTask);
+		return;
+	}
+	CBaseEntity* pEnemy = m_hEnemy;
+	if (pEnemy == nullptr || !BuildRoute(pEnemy->pev->origin, bits_MF_TO_ENEMY, pEnemy))
+	{
+		ALERT(at_aiconsole, "GetPathToEnemy failed!!\n");
+		SetConditions(bits_COND_TASK_FAILED);
+		return;
+	}
+	m_iTaskStatus = TASKSTATUS_COMPLETE;
+}
+
+Schedule_t* CGator::GetScheduleOfType(int Type)
+{
+	if (Type == SCHED_CHASE_ENEMY)
+		return &slGatorChaseEnemy[0];
+	return CBaseMonster::GetScheduleOfType(Type);
+}
+
+Schedule_t* CGator::GetSchedule()
+{
+	if (m_MonsterState == MONSTERSTATE_COMBAT)
+	{
+		if (!HasConditions(bits_COND_ENEMY_DEAD))
+		{
+			if (HasConditions(bits_COND_LIGHT_DAMAGE | bits_COND_HEAVY_DAMAGE))
+			{
+				if ((pev->origin - m_vecEnemyLKP).Length() >= 300.0f &&
+					RANDOM_LONG(0, 99) < 21)
+					return GetScheduleOfType(SCHED_SMALL_FLINCH);
+			}
+			if (HasConditions(bits_COND_NEW_ENEMY))
+				return GetScheduleOfType(SCHED_WAKE_ANGRY);
+			if (HasConditions(bits_COND_CAN_MELEE_ATTACK1))
+				return GetScheduleOfType(SCHED_MELEE_ATTACK1);
+		}
+	}
+	else if (m_MonsterState == MONSTERSTATE_ALERT &&
+		HasConditions(bits_COND_LIGHT_DAMAGE | bits_COND_HEAVY_DAMAGE))
+	{
+		return GetScheduleOfType(SCHED_SMALL_FLINCH);
+	}
+	return CBaseMonster::GetSchedule();
 }
 
 //=========================================================

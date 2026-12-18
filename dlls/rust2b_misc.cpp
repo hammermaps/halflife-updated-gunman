@@ -334,7 +334,18 @@ public:
 	void Spawn() override;
 	void Precache() override;
 	void HandleAnimEvent(MonsterEvent_t* pEvent) override;
+	void RunAI() override;
+	bool TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override;
+	bool FCanCheckAttacks() override { return !HasConditions(bits_COND_ENEMY_TOOFAR); }
 	int Classify() override { return CLASS_PLAYER_BIOWEAPON; }
+	// Retail CTube::SetYawSpeed @ 0x100c50e0: 75 deg/s while walking,
+	// 110 deg/s for ACT_TURN_LEFT / ACT_TURN_RIGHT (activities 15/16).
+	// Without this override pev->yaw_speed stays 0 and ChangeYaw() never
+	// turns the model while it walks.
+	void SetYawSpeed() override
+	{
+		pev->yaw_speed = (m_Activity == ACT_TURN_LEFT || m_Activity == ACT_TURN_RIGHT) ? 110.0f : 75.0f;
+	}
 	// BUG FIX (2026-09-05): scripted_sequence-driven "waiting" poses
 	// get stomped mid-animation without this - see the
 	// feedback-setactivity-act-idle-stomps-scripted-sequence memory
@@ -352,6 +363,14 @@ public:
 
 private:
 	void LaunchRocket();
+	// Retail CTube mental-health state (offsets +0x2a8/+0x2ac/+0x2b0).
+	// AdjustMentalHealth @ 0x100c5990, ShouldSuicide @ 0x100c5920,
+	// RunAI @ 0x100c58e0, TakeDamage @ 0x100c5a40.
+	void AdjustMentalHealth(int iDelta);
+	int ShouldSuicide();
+	int m_iMentalHealth;
+	int m_iInstabilityCounter;
+	float m_flInstabilityFactor;
 };
 LINK_ENTITY_TO_CLASS(monster_tube, CTube);
 
@@ -376,6 +395,11 @@ void CTube::Spawn()
 	MonsterInit();
 	// Retail (Capability-Schreibzugriff +0x220 nach MonsterInit): gleiche Bitoperation wie im Dekompilat.
 	m_afCapability |= bits_CAP_MELEE_ATTACK1;
+	// Retail FUN_100c5a90 initialisiert den Mental-Health-Zustand:
+	// +0x2a8 = RANDOM_LONG(0,100)+100, +0x2ac = 11, +0x2b0 = 0.
+	m_iMentalHealth = RANDOM_LONG(0, 100) + 100;
+	m_iInstabilityCounter = 11;
+	m_flInstabilityFactor = 0.0f;
 	// Retail FUN_100c5a90 assigns this after the virtual MonsterInit call.
 	pev->view_ofs = Vector(0, 0, 40);
 }
@@ -389,6 +413,18 @@ void CTube::Precache()
 	// CTube's retail firing helper creates tuberocket at runtime. It must
 	// be precached during map load, never from an animation/task callback.
 	UTIL_PrecacheOther("tuberocket");
+	// Modell-Events 1004 des tube.mdl (E3 TUBE.QC): Xash precached
+	// Modell-Event-Sounds nicht automatisch, deshalb hier explizit
+	// vormerken, damit die Lauf-/Sterbe-Events nicht mitten im Spiel
+	// nachgeladen werden (late precache).
+	PrecacheSound("tube/Tube_Footstep_Left1.wav");
+	PrecacheSound("tube/Tube_Footstep_Right1.wav");
+	PrecacheSound("tube/Tube_Flinch.wav");
+	PrecacheSound("tube/Tube_Arming.wav");
+	PrecacheSound("tube/Tube_Shoot.wav");
+	PrecacheSound("tube/Tube_Qkfire.wav");
+	PrecacheSound("tube/Tube_DieSimple.wav");
+	PrecacheSound("tube/Tube_DieBack.wav");
 	PrecacheSound("tube/tube_mourn1.wav");
 	PrecacheSound("tube/tube_mourn2.wav");
 	PrecacheSound("tube/tube_mourn3.wav");
@@ -439,4 +475,80 @@ void CTube::HandleAnimEvent(MonsterEvent_t* pEvent)
 		CBaseMonster::HandleAnimEvent(pEvent);
 		return;
 	}
+}
+
+// Retail CTube::AdjustMentalHealth @ 0x100c5990.
+void CTube::AdjustMentalHealth(int iDelta)
+{
+	if (iDelta > 0)
+	{
+		m_iMentalHealth += iDelta;
+		return;
+	}
+
+	const int iNewHealth = (int)((float)iDelta * m_flInstabilityFactor + (float)m_iMentalHealth);
+	m_iMentalHealth = iNewHealth;
+
+	if (-iDelta > m_iMentalHealth / 2)
+	{
+		m_flInstabilityFactor += 0.3;
+		if (m_iInstabilityCounter > 0)
+			m_iInstabilityCounter = 0;
+	}
+
+	m_flInstabilityFactor += 0.2;
+	m_iInstabilityCounter = (-iDelta) / 2;
+
+	if (RANDOM_LONG(0, 99) < 75)
+		m_iInstabilityCounter = -m_iInstabilityCounter;
+}
+
+// Retail CTube::ShouldSuicide @ 0x100c5920.
+int CTube::ShouldSuicide()
+{
+	if (m_iMentalHealth < 0)
+		return 1;
+
+	if (m_iInstabilityCounter == 0)
+		return 0;
+
+	if (m_iInstabilityCounter > 0)
+	{
+		AdjustMentalHealth(-1);
+		--m_iInstabilityCounter;
+	}
+
+	if (m_iInstabilityCounter < 0)
+	{
+		AdjustMentalHealth(1);
+		++m_iInstabilityCounter;
+		return 0;
+	}
+
+	AdjustMentalHealth(m_iInstabilityCounter);
+	m_iInstabilityCounter = 0;
+	return 0;
+}
+
+// Retail CTube::RunAI @ 0x100c58e0.
+void CTube::RunAI()
+{
+	if (m_hEnemy != NULL && ShouldSuicide() == 1)
+	{
+		// Retail passes pevInflictor = pevAttacker = NULL, 2000 damage
+		// and DMG_ALWAYSGIB (0x2000) through the virtual TakeDamage slot.
+		TakeDamage(NULL, NULL, 2000.0f, DMG_ALWAYSGIB);
+	}
+
+	CBaseMonster::RunAI();
+}
+
+// Retail CTube::TakeDamage @ 0x100c5a40.
+bool CTube::TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType)
+{
+	// Retail clears bits_MEMORY_INCOVER (0x2) on +0x208 and reduces mental
+	// health by twice the incoming damage before the base monster handles it.
+	m_afMemory &= ~bits_MEMORY_INCOVER;
+	AdjustMentalHealth((int)(flDamage * -2.0f));
+	return CBaseMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
 }
