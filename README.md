@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="gunman_chronicles_originalgetreu.svg" alt="Gunman Chronicles SDK" width="100%">
+  <img src="Gunman.png" alt="Gunman Chronicles OpenSDK – Banner mit Gunman, Battle Tank und Wüstenkreaturen" width="100%">
 </p>
 
 # Gunman Chronicles SDK
@@ -46,12 +46,14 @@ Das Ziel ist **Verhaltensnähe zum Original**. Abweichungen werden dokumentiert 
 | --- | --- |
 | Spielerlogik, Waffen, Basis-Monster (HL-Erbe) | größtenteils vorhanden, teils fehlerhaft |
 | Gunman-spezifische Monster (Rust-, Mayan-, Rebar-Karten usw.) | großteils vorhanden, teils mit Platzhalter-Werten |
-| Gunman-eigene Entities (`gunman_custom_entities.cpp`) | Grundgerüst, wird klassenweise ergänzt |
-| Client-HUD (Gesundheit, Munition, Zoom, Temperatur, Tank) | vorhanden, im Detail ungetestet |
+| Gunman-eigene Entities (`gunman_custom_entities.cpp`) | wird klassenweise ergänzt; Battle Tank und weitere Entity-Familien sind implementiert |
+| Gunman-Waffen (Beamgun, DML, Minigun) | Retail-Abläufe und Anpassungsoptionen portiert; einzelne Details bleiben Näherungen |
+| Client-HUD (Gesundheit, Rüstung, Munition, Temperatur, Tank) | Retail-Anordnung und zentrale Anzeigen portiert; Laufzeitvergleich noch unvollständig |
 | FGD (`fgd/halflife.fgd`) | erweitert, nicht vollständig gegen alle Karten geprüft |
 | Build (CMake, Linux/Makefile, Visual Studio) | vorhanden, Xash3D- und GoldSrc-Ziel getrennt |
 
 Der laufende Fortschritt steht im Session-Log in [`STATUS.md`](STATUS.md) (neueste Einträge oben).
+Die jüngsten Waffen-, HUD-, Fahrzeug- und Effekt-Ports sind in [`FULL_UPDATED_CHANGELOG.md`](FULL_UPDATED_CHANGELOG.md) zusammengefasst. Die Changelog-Einträge nennen auch Bereiche, in denen das SDK noch Näherungen verwendet oder Laufzeittests fehlen.
 
 ## Projektstruktur
 

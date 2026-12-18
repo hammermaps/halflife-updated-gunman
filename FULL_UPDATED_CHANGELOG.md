@@ -2,6 +2,31 @@ This is the changelog from Steam Half-Life to Half-Life Updated version 1.1.0.
 
 Fixes for bugs introduced in beta builds are not included in this list.
 
+## Gunman Chronicles SDK changes (November–December 2026)
+
+The following entries document Gunman-specific ports and fixes added on top of the Half-Life Updated base. Implementations follow retail binary and asset evidence where available; approximations and open points remain documented in the source and `findings/`.
+
+### Weapons and customization
+
+* Ported the Beamgun's continuous beam charge and heat cycle, including overheat recovery, holster cooling, the secondary spark discharge and its three homing tracer bolts. Beam damage tracing, tracer targeting and several configuration options still contain documented approximations.
+* Ported DML guided and dual-rocket firing, target lock, rocket tracking and explosion behavior. Added the DML launcher customization pickups for detonation mode and payload, including cluster submunitions. Laser-designator seeking and some projectile scatter/steering details remain unimplemented or approximate.
+* Added the client customization panel for Beamgun and DML options, with slider synchronization through `SliderX` and cycling controls. Added the minigun's secondary-attack spin-up behavior.
+* Corrected the weapon list to use the nine Gunman glow icons and animated selection brackets; restored retail weapon cycling and last-weapon behavior.
+
+### Player, vehicle and HUD behavior
+
+* Ported retail-friendly Gunman and unarmed NPC schedules and behaviors, including follow/idle handling, talk and animation groups, damage reactions, weapon use and weapon drops. Remaining gaps are listed in the README and findings.
+* Expanded the Battle Tank implementation with drive input, movement and collision behavior, chassis and turret weapons, projectiles, dismount handling and related triggers. Added a collision guard so the tank's own projectiles do not immediately hit the tank or driver; identifying the driver uses a documented distance heuristic.
+* Updated the HUD for retail health, armor, ammo, tank and temperature presentation. The temperature display is tied to the active heat-generating weapon and uses the retail warning thresholds; HUD behavior still needs broader runtime comparison.
+
+### Effects, entities and developer tools
+
+* Added muzzle-smoke and wall-puff effects for weapons and projectiles, and corrected the charged-impact fan effect and sprite paths.
+* Refined Rustbot's eye attachment, beam, bodygroup lock and sounds; added smoke and puff alpha blending.
+* Added `gm_test_list`, `gm_test_wpn`, `gm_test_custom` and `gm_test_attack2` controls for repeatable HUD and weapon checks.
+
+The Half-Life Updated 1.1.0 changelog follows.
+
 ## Weapons
 
 ### General
