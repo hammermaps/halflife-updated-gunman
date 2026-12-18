@@ -238,6 +238,9 @@ void UTIL_PrecacheOtherWeapon(const char* szClassname)
 		if (((CBasePlayerItem*)pEntity)->GetItemInfo(&II))
 		{
 			CBasePlayerItem::ItemInfoArray[II.iId] = II;
+			if (CVAR_GET_FLOAT("gm_info") > 0.0f && strstr(STRING(pEntity->pev->classname), "DML"))
+				ALERT(at_console, "[srv] iteminfo: %s id=%d slot=%d pos=%d\n",
+					STRING(pEntity->pev->classname), II.iId, II.iSlot, II.iPosition);
 
 			const char* weaponName = ((II.iFlags & ITEM_FLAG_EXHAUSTIBLE) != 0) ? STRING(pEntity->pev->classname) : nullptr;
 
@@ -302,6 +305,15 @@ void W_Precache()
 	UTIL_PrecacheOtherWeapon("cust_2ChemAcid");
 	UTIL_PrecacheOtherWeapon("cust_3ChemBase");
 	UTIL_PrecacheOtherWeapon("cust_4ChemNuet");
+	// DML-Anpassungs-Items (dml_customization.cpp): fehlten hier, daher
+	// standen sie nicht in ItemInfoArray und die einmalige WeaponList beim
+	// Kartenstart enthielt sie nicht (Slot 9 blieb ohne DML-Eintraege).
+	UTIL_PrecacheOtherWeapon("cust_1DMLLaunch");
+	UTIL_PrecacheOtherWeapon("cust_2DMLFlightpath");
+	UTIL_PrecacheOtherWeapon("cust_3DMLDetonate");
+	UTIL_PrecacheOtherWeapon("cust_4DMLPayload");
+	UTIL_PrecacheOtherWeapon("cust_1DMLGrenDetonate");
+	UTIL_PrecacheOtherWeapon("cust_2DMLGrenPayload");
 	UTIL_PrecacheOtherWeapon("weapon_aicore");
 
 	if (g_pGameRules->IsDeathmatch())

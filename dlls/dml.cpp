@@ -182,7 +182,10 @@ public:
 	void Spawn() override;
 	void Precache() override;
 	void EXPORT RocketThink();
+	void EXPORT LittleThink();
+	void EXPORT BigThink();
 	void EmitRocketSmoke();
+	void EXPORT FollowThink();
 	void EXPORT TrackTarget();
 	void EXPORT RocketTouch(CBaseEntity* pOther);
 	void EXPORT TumbleThink();
@@ -193,8 +196,10 @@ public:
 	static TYPEDESCRIPTION m_SaveData[];
 
 	bool m_bGuided = false; // true = TrackTarget (single guided shot), false = RocketThink (dual burst)
+	int m_iFlightpathType = 1; // Retail +0x27c: 1 guided (FollowThink), 2 homing (TrackTarget), 3 spiral (RocketThink)
 	int m_iPayloadType = DML_PAYLOAD_EXPLOSIVE;
 	int m_iDetonateType = DML_DETONATE_ONIMPACT;
+	float m_flIgniteTime = 0; // Retail +0x2a0: Startzeit fuer die 1-s-Beschleunigungsphase
 
 	// Nachtrag 2026-09-06 (RE-Nachtrag, ausgeloest durch svencoop_gc_crossref.md's
 	// "m_bReloadSwitch"-Frage): CDml's echte Save-Felder m_iSide/m_iFirstSide
@@ -213,6 +218,11 @@ public:
 	int m_iSide = 0; // 0=kein Paar, 1/2=Spiral-Partner
 	EHANDLE m_hSibling;
 	bool m_bSpiralFlightpath = false;
+	// Retail CDmlRocket +0x298/+0x29c (aus CDml::Spawn 0x10082380:
+	// +0xac = 1.6, +0xb0 = 75.0): Schweif-/Separierungsabstand bzw.
+	// Spiral-Seitenoffset fuer RocketThink/LittleThink/BigThink.
+	float m_flSpiralSeparation = 1.6f;
+	float m_flSpiralUp = 75.0f;
 
 private:
 	float m_flNextBounceSound = 0;
@@ -230,11 +240,15 @@ static unsigned short g_usRocketSmokeEvent = 0;
 TYPEDESCRIPTION CDmlRocket::m_SaveData[] =
 	{
 		DEFINE_FIELD(CDmlRocket, m_bGuided, FIELD_BOOLEAN),
+		DEFINE_FIELD(CDmlRocket, m_iFlightpathType, FIELD_INTEGER),
 		DEFINE_FIELD(CDmlRocket, m_iPayloadType, FIELD_INTEGER),
 		DEFINE_FIELD(CDmlRocket, m_iDetonateType, FIELD_INTEGER),
+		DEFINE_FIELD(CDmlRocket, m_flIgniteTime, FIELD_TIME),
 		DEFINE_FIELD(CDmlRocket, m_iSide, FIELD_INTEGER),
 		DEFINE_FIELD(CDmlRocket, m_hSibling, FIELD_EHANDLE),
 		DEFINE_FIELD(CDmlRocket, m_bSpiralFlightpath, FIELD_BOOLEAN),
+		DEFINE_FIELD(CDmlRocket, m_flSpiralSeparation, FIELD_FLOAT),
+		DEFINE_FIELD(CDmlRocket, m_flSpiralUp, FIELD_FLOAT),
 		DEFINE_FIELD(CDmlRocket, m_flNextBounceSound, FIELD_TIME),
 		DEFINE_FIELD(CDmlRocket, m_flSpiralPhase, FIELD_FLOAT),
 		DEFINE_FIELD(CDmlRocket, m_iTrailSprite, FIELD_INTEGER),
@@ -276,16 +290,31 @@ void CDmlRocket::Spawn()
 	{
 		// Confirmed (TumbleThink/BounceSoundTouch): tumbles/bounces off
 		// world geometry until a fuse deadline, then detonates - see
-		// file header.
+		// file header. Retail Spawner (FUN_10082f70) setzt dmgtime = time+2.0.
 		SetTouch(&CDmlRocket::BounceSoundTouch);
 		SetThink(&CDmlRocket::TumbleThink);
-		pev->dmgtime = gpGlobals->time + 3.0; // approximated fuse, exact constant not resolved
+		pev->dmgtime = gpGlobals->time + 2.0;
 	}
 	else
 	{
+		// Retail CDmlRocket::Spawn (0x10089600): Think-Dispatch ueber
+		// Flightpath (+0x27c): 1 -> FollowThink (laser_spot/leitstrahl),
+		// 2 -> TrackTarget (Homing), sonst (3 Spiral) -> RocketThink.
 		SetTouch(&CDmlRocket::RocketTouch);
-		SetThink(m_bGuided ? &CDmlRocket::TrackTarget : &CDmlRocket::RocketThink);
+		m_flIgniteTime = gpGlobals->time;
+		if (m_iFlightpathType == 1)
+			SetThink(&CDmlRocket::FollowThink);
+		else if (m_iFlightpathType == 2)
+			SetThink(&CDmlRocket::TrackTarget);
+		else
+			SetThink(&CDmlRocket::RocketThink);
+		m_bGuided = (m_iFlightpathType == 2);
 	}
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, UTIL_VarArgs("[dml] rocket: flight=%d payload=%d detonate=%d side=%d think=%s\n",
+			m_iFlightpathType, m_iPayloadType, m_iDetonateType, m_iSide,
+			(m_iDetonateType == DML_DETONATE_TIMED) ? "tumble" :
+			(m_iFlightpathType == 2 ? "track" : (m_iFlightpathType == 1 ? "follow" : "rocket"))));
 	pev->nextthink = gpGlobals->time + 0.1;
 }
 
@@ -334,27 +363,178 @@ void CDmlRocket::RocketThink()
 	pev->nextthink = gpGlobals->time + 0.1;
 	EmitRocketSmoke();
 
+	// Retail 0x1008afe0 (RocketThink): nur beim allerersten Denkvorgang
+	// wird der Spiral-Seitenoffset (+0x29c = 75, Seite 2 negativ) auf die
+	// Vorwaertsgeschwindigkeit (900) addiert; danach uebernimmt Seite 1
+	// LittleThink, Seite 2 BigThink. Die fruehere kontinuierliche
+	// Orbit-Naeherung war eine Abweichung und ist ersetzt.
 	if (m_bSpiralFlightpath && m_iSide != 0)
 	{
-		// Orbit-Versetzung um die Flugachse, Seite 1/2 = 180 Grad
-		// Phasenversatz - siehe Klassen-Kommentar.
-		constexpr float SPIRAL_RATE = 6.0f;	// Radiant/s, Schaetzwert
-		constexpr float SPIRAL_RADIUS = 12.0f; // Units, Schaetzwert
-		m_flSpiralPhase += SPIRAL_RATE * 0.1f;
-		float flPhase = m_flSpiralPhase + (m_iSide == 2 ? M_PI : 0.0f);
-
-		Vector vecFwd = pev->velocity.Normalize();
-		Vector vecUp = Vector(0, 0, 1);
-		if (fabs(vecFwd.z) > 0.9f)
-			vecUp = Vector(1, 0, 0);
-		Vector vecRight = CrossProduct(vecFwd, vecUp).Normalize();
-		vecUp = CrossProduct(vecRight, vecFwd).Normalize();
-
-		Vector vecOffset = (vecRight * cos(flPhase) + vecUp * sin(flPhase)) * SPIRAL_RADIUS;
-		float flSpeed = pev->velocity.Length();
-		pev->velocity = (vecFwd * flSpeed) + vecOffset * SPIRAL_RATE;
+		Vector vecForward, vecUp;
+		AngleVectors(pev->angles, &vecForward, nullptr, &vecUp);
+		const int iOffset = (int)((m_iSide == 2) ? -m_flSpiralUp : m_flSpiralUp);
+		pev->velocity = Vector(
+			vecForward.x * 900.0f + iOffset * vecUp.x,
+			vecForward.y * 900.0f + iOffset * vecUp.y,
+			-vecForward.z * 900.0f - iOffset * vecUp.z);
 		pev->angles = UTIL_VecToAngles(pev->velocity);
+
+		if (m_iSide == 1)
+			SetThink(&CDmlRocket::LittleThink);
+		else if (m_iSide == 2)
+			SetThink(&CDmlRocket::BigThink);
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, "[dml] rocketthink: side=%d vel=%.0f,%.0f,%.0f\n",
+				m_iSide, pev->velocity.x, pev->velocity.y, pev->velocity.z);
 	}
+}
+
+void CDmlRocket::LittleThink()
+{
+	// Retail 0x1008bde0: nur auf Schwester warten; sobald sie weg ist,
+	// Seite auf 2 setzen und in FollowThink wechseln.
+	if (!m_hSibling)
+	{
+		m_iSide = 2;
+		SetThink(&CDmlRocket::FollowThink);
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, "[dml] little: sibling=0 -> follow\n");
+	}
+	pev->nextthink = gpGlobals->time + 0.1;
+	EmitRocketSmoke();
+}
+
+void CDmlRocket::BigThink()
+{
+	EmitRocketSmoke();
+
+	// Retail 0x1008b870: ohne Schwester sofort FollowThink.
+	if (!m_hSibling)
+	{
+		SetThink(&CDmlRocket::FollowThink);
+		pev->nextthink = gpGlobals->time + 0.1;
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, "[dml] big: sibling=0 -> follow\n");
+		return;
+	}
+
+	// Schwarm-Abstossung (BigThink): alle lebenden dmlRocket im Radius 50
+	// (ausser Eigentuemer/self/Schwester) mit health != 0 und
+	// vel.y >= 1 bzw. eigener vel.y <= -1: velocity += Abstand * 1.6.
+	// Die eigenartige vel.y-Bedingung steht so im Retail-Disasm
+	// (0x1008b992..0x1008b9b0, Konstanten 1.0/-1.0).
+	int iSep = 0;
+	CDmlRocket* pSibling = (CDmlRocket*)(CBaseEntity*)m_hSibling;
+	for (CBaseEntity* pOther = UTIL_FindEntityInSphere(nullptr, pev->origin, 50.0f);
+		pOther != nullptr;
+		pOther = UTIL_FindEntityInSphere(pOther, pev->origin, 50.0f))
+	{
+		if (pOther == this || pOther->pev->health == 0)
+			continue;
+		if (pOther->edict() == pev->owner)
+			continue;
+		if (!FClassnameIs(pOther->pev, "dmlRocket"))
+			continue;
+		if (!(pOther->pev->velocity.y >= 1.0f || pev->velocity.y <= -1.0f))
+			continue;
+
+		const Vector vecDelta = pOther->pev->origin - pev->origin;
+		pev->velocity = pev->velocity + vecDelta * m_flSpiralSeparation;
+		iSep++;
+	}
+
+	if (pSibling)
+	{
+		for (CBaseEntity* pOther = UTIL_FindEntityInSphere(nullptr, pSibling->pev->origin, 50.0f);
+			pOther != nullptr;
+			pOther = UTIL_FindEntityInSphere(pOther, pSibling->pev->origin, 50.0f))
+		{
+			if (pOther == pSibling || pOther->pev->health == 0)
+				continue;
+			if (pOther->edict() == pev->owner)
+				continue;
+			if (!FClassnameIs(pOther->pev, "dmlRocket"))
+				continue;
+			if (!(pOther->pev->velocity.y >= 1.0f || pev->velocity.y <= -1.0f))
+				continue;
+
+			const Vector vecDelta = pOther->pev->origin - pSibling->pev->origin;
+			pSibling->pev->velocity = pSibling->pev->velocity + vecDelta * m_flSpiralSeparation;
+			iSep++;
+		}
+	}
+
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f && iSep > 0)
+		ALERT(at_console, "[dml] big: sep=%d self_vel=%.0f,%.0f,%.0f sib_vel=%.0f,%.0f,%.0f\n",
+			iSep,
+			pev->velocity.x, pev->velocity.y, pev->velocity.z,
+			pSibling ? pSibling->pev->velocity.x : 0.0f,
+			pSibling ? pSibling->pev->velocity.y : 0.0f,
+			pSibling ? pSibling->pev->velocity.z : 0.0f);
+	pev->nextthink = gpGlobals->time + 0.1;
+}
+
+void CDmlRocket::FollowThink()
+{
+	pev->nextthink = gpGlobals->time + 0.1;
+	EmitRocketSmoke();
+
+	// Retail 0x1008b1b0 (FollowThink) entspricht dem HL-SDK-RPG-FollowThink:
+	// Laser-Spot-Zielsuche, 1-s-Beschleunigung (0.2/0.8 + 400) und danach
+	// Lenkung mit 0.3/0.798. Ohne laser_spot bleibt die Vorwaertsrichtung.
+	UTIL_MakeAimVectors(pev->angles);
+	Vector vecTarget = gpGlobals->v_forward;
+	float flMax = 4096.0f;
+	bool bSpot = false;
+
+	for (CBaseEntity* pOther = nullptr;
+		(pOther = UTIL_FindEntityByClassname(pOther, "laser_spot")) != nullptr;)
+	{
+		const Vector vecSpot = pOther->pev->origin;
+		TraceResult tr;
+		UTIL_TraceLine(pev->origin, vecSpot, dont_ignore_monsters, ENT(pev), &tr);
+		if (tr.flFraction < 0.90f)
+			continue;
+
+		Vector vecDir = vecSpot - pev->origin;
+		const float flDist = vecDir.Length();
+		if (flDist <= 0.0f)
+			continue;
+		vecDir = vecDir / flDist;
+		const float flDot = DotProduct(gpGlobals->v_forward, vecDir);
+		if (flDot > 0.0f && flDist * (1.0f - flDot) < flMax)
+		{
+			flMax = flDist * (1.0f - flDot);
+			vecTarget = vecDir;
+			bSpot = true;
+		}
+	}
+
+	pev->angles = UTIL_VecToAngles(vecTarget);
+
+	const float flSpeed = pev->velocity.Length();
+	if (gpGlobals->time - m_flIgniteTime < 1.0f)
+	{
+		pev->velocity = pev->velocity * 0.2f + vecTarget * (flSpeed * 0.8f + 400.0f);
+		if (pev->waterlevel == 3)
+		{
+			if (pev->velocity.Length() > 300.0f)
+				pev->velocity = pev->velocity.Normalize() * 300.0f;
+			UTIL_BubbleTrail(pev->origin - pev->velocity * 0.1f, pev->origin, 4);
+		}
+		else if (pev->velocity.Length() > 2000.0f)
+		{
+			pev->velocity = pev->velocity.Normalize() * 2000.0f;
+		}
+	}
+	else
+	{
+		pev->velocity = pev->velocity * 0.3f + vecTarget * flSpeed * 0.798f;
+	}
+
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, "[dml] follow: spot=%d speed=%.0f dir=%.2f,%.2f,%.2f\n",
+			bSpot ? 1 : 0, pev->velocity.Length(), vecTarget.x, vecTarget.y, vecTarget.z);
 }
 
 void CDmlRocket::TrackTarget()
@@ -512,11 +692,18 @@ private:
 
 	// Retail sendet dem Client die "DmlCross"-Usermessage, sobald sich der
 	// Ziel-Lock aendert (Client-Element CHudDmlCross, cl_dll/dml_cross.cpp).
-	void SendDmlCrossState(bool locked);
+	void SendDmlCrossState(int iMode);
 	void UpdateLockOnState();
+
+	// Retail-Spawner (FUN_10082f70/FUN_10082ed0) und die beiden Feuerspuren
+	// (FUN_10082d90 Einzelschuss, FUN_10082ba0 Doppel-/Spiralpaar).
+	CDmlRocket* SpawnDmlRocket(int iSide, bool bSpiral);
+	void FireSingleRocket(CBaseEntity* pTarget);
+	void FireSpiralPair();
 
 	bool m_bLockOnActive = false;
 	float m_flNextLockCheck = 0.0f;
+	float m_flLastShot = 0.0f; // Retail +0x2f: Zeit des letzten Schusses (Auto-Reload 2 s).
 
 	// Anpassungs-Zustand aus dem Custom-Menue. Retail CDml::Spawn setzt
 	// +0xc4/+0xc8/+0xcc/+0xd0 auf 1 und Deploy schickt sie als SliderX 9..12;
@@ -546,6 +733,7 @@ TYPEDESCRIPTION CDml::m_SaveData[] =
 		DEFINE_FIELD(CDml, m_iDetonateType, FIELD_INTEGER),
 		DEFINE_FIELD(CDml, m_iPayloadType, FIELD_INTEGER),
 		DEFINE_FIELD(CDml, m_iFlightpathGuided, FIELD_INTEGER),
+		DEFINE_FIELD(CDml, m_flLastShot, FIELD_TIME),
 	};
 
 IMPLEMENT_SAVERESTORE(CDml, CBasePlayerWeapon);
@@ -597,10 +785,19 @@ bool CDml::Deploy()
 {
 	const bool bDeployed = DefaultDeploy("models/v_dml.mdl", "models/p_crossbow.mdl", 0, "crossbow");
 
-	// Retail CDml::Deploy (0x100825b0) schickt nach dem DefaultDeploy die vier
+	// Retail CDml::Deploy (0x100825b0): DefaultDeploy, dann die vier
+	// Anpassungs-Items ins Inventar geben (GiveNamedItem), danach die
 	// SliderX-Werte 9..12, damit das DML-Panel im Client den Stand zeigt.
+	// (Beleg: String-Xrefs 0x100825f5.. auf cust_1DMLLaunch..cust_4DMLPayload
+	// in 0x100825b0.)
 	if (bDeployed)
+	{
+		m_pPlayer->GiveNamedItem("cust_1DMLLaunch");
+		m_pPlayer->GiveNamedItem("cust_2DMLFlightpath");
+		m_pPlayer->GiveNamedItem("cust_3DMLDetonate");
+		m_pPlayer->GiveNamedItem("cust_4DMLPayload");
 		SendCustomSliders();
+	}
 
 	return bDeployed;
 }
@@ -643,20 +840,26 @@ void CDml::Holster()
 	if (m_bLockOnActive)
 	{
 		m_bLockOnActive = false;
-		SendDmlCrossState(false);
+		SendDmlCrossState(0);
 	}
 }
 
-// Client-Element CHudDmlCross: Modus 1 = Ziel erfasst, 0 = kein Ziel
-// (cl_dll/dml_cross.cpp; Retail sendet die Nachricht bei Lock-Wechsel).
-void CDml::SendDmlCrossState(bool locked)
+// Client-Element CHudDmlCross: Retail sendet Byte 0 (aus), 1 (Ziel),
+// 2 (Homing-Lock, Flightpath 2) oder 3 (weiterer Zustand). Beleg:
+// 0x10082ad2..0x10082b13 sendet im Launch-2-Zweig bei Flightpath==2 (ebx=2)
+// `push ebx` als Modusbyte, nachdem FUN_10083b60 ein Ziel geliefert hat.
+void CDml::SendDmlCrossState(int iMode)
 {
 	if (!m_pPlayer)
 		return;
 
 	MESSAGE_BEGIN(MSG_ONE, gmsgDmlCross, NULL, m_pPlayer->pev);
-	WRITE_BYTE(locked ? 1 : 0);
+	WRITE_BYTE(iMode);
 	MESSAGE_END();
+
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, "[dml] cross: mode=%d locked=%d flight=%d\n",
+			iMode, m_bLockOnActive ? 1 : 0, m_iFlightpathType);
 }
 
 void CDml::UpdateLockOnState()
@@ -669,7 +872,8 @@ void CDml::UpdateLockOnState()
 		return;
 
 	m_bLockOnActive = locked;
-	SendDmlCrossState(locked);
+	const int iMode = locked ? (m_iFlightpathType == 2 ? 2 : 1) : 0;
+	SendDmlCrossState(iMode);
 }
 
 // Reproduces the intent of FUN_10083b60: a crosshair traceline check
@@ -693,28 +897,30 @@ CBaseEntity* CDml::FindLockOnTarget()
 	return nullptr;
 }
 
-void CDml::PrimaryAttack()
+// Retail-Spawner (FUN_10082f70 + FUN_10082ed0): legt eine Rakete an, setzt
+// Flightpath (+0x27c), Payload (+0x280), Detonate (+0x284), Geschwindigkeit
+// (900, unter Wasser 600) und die seitliche Paar-Verschiebung side*5.
+CDmlRocket* CDml::SpawnDmlRocket(int iSide, bool bSpiral)
 {
-	if (m_iClip <= 0)
-	{
-		PlayEmptySound();
-		m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.25;
-		return;
-	}
-
-	m_iClip--;
-
 	UTIL_MakeVectors(m_pPlayer->pev->v_angle);
-	Vector vecSrc = m_pPlayer->GetGunPosition() + gpGlobals->v_forward * 16 + gpGlobals->v_up * -8;
-
-	CBaseEntity* pTarget = FindLockOnTarget();
+	Vector vecSrc = m_pPlayer->GetGunPosition() + gpGlobals->v_forward * 16.0f
+		- gpGlobals->v_up * 12.0f + gpGlobals->v_right * 8.0f;
+	// Retail FUN_10082ed0 (Decompilat/Disasm 0x10082ed0): verschiebt den
+	// Spawn-Ursprung um side*5 entlang des Right-Vektors (nicht die
+	// Geschwindigkeit); sonst starten beide Spiralraketen am selben Punkt.
+	if (iSide != 0)
+		vecSrc = vecSrc + gpGlobals->v_right * ((float)iSide * 5.0f);
 
 	CDmlRocket* pRocket = GetClassPtr((CDmlRocket*)nullptr);
 	pRocket->pev->angles = m_pPlayer->pev->v_angle;
 	pRocket->pev->origin = vecSrc;
-	pRocket->m_bGuided = pTarget != nullptr;
-	// Read the DML customization items' persistent flags (see
-	// dml_customization.cpp) - confirmed mechanism, see file header.
+	pRocket->m_iFlightpathType = m_iFlightpathType;
+	pRocket->m_iSide = (iSide < 0) ? 2 : (iSide > 0 ? 1 : 0);
+	pRocket->m_bSpiralFlightpath = bSpiral;
+	pRocket->m_bGuided = (m_iFlightpathType == 2);
+
+	// Payload/Detonate: Custom-Menue-Wert, sonst Inventar-Flag (belegter
+	// Mechanismus aus dml_customization.cpp).
 	if (m_iPayloadType > 0)
 		pRocket->m_iPayloadType = m_iPayloadType;
 	else if (m_pPlayer->HasPlayerItemFromID(WEAPON_CUST_DMLPAYLOAD))
@@ -722,29 +928,165 @@ void CDml::PrimaryAttack()
 
 	if (m_iDetonateType > 0)
 		pRocket->m_iDetonateType = m_iDetonateType;
-	else if (m_pPlayer->HasPlayerItemFromID(WEAPON_CUST_DMLDETONATE) && pTarget)
+	else if (m_pPlayer->HasPlayerItemFromID(WEAPON_CUST_DMLDETONATE))
 		pRocket->m_iDetonateType = DML_DETONATE_PROXIMITY;
+
 	pRocket->Spawn();
 	pRocket->pev->owner = m_pPlayer->edict();
-	pRocket->pev->velocity = gpGlobals->v_forward * DML_ROCKET_SPEED_GUIDED;
-	if (pTarget)
+
+	const float flSpeed = (m_pPlayer->pev->waterlevel == 3) ? 600.0f : 900.0f;
+	pRocket->pev->velocity = gpGlobals->v_forward * flSpeed;
+	if (pRocket->m_iDetonateType == DML_DETONATE_TIMED)
+		pRocket->pev->dmgtime = gpGlobals->time + 2.0f;
+
+	return pRocket;
+}
+
+// Retail FUN_10082d90: Einzelschuss (Flightpath 1/2), Ammo/Clip-Abzug,
+// Sound, Rakete, Lock-Ziel fuer Homing, Rueckstoss -2.
+void CDml::FireSingleRocket(CBaseEntity* pTarget)
+{
+	if (m_iClip <= 0)
+		return;
+
+	m_iClip--;
+	SendWeaponAnim(5);
+	EMIT_SOUND(m_pPlayer->edict(), CHAN_WEAPON, "weapons/dml_fire.wav", 1.0, ATTN_NORM);
+	if (m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+		EMIT_SOUND(m_pPlayer->edict(), CHAN_ITEM, "weapons/dryfire.wav", 1.0, ATTN_NORM);
+
+	CDmlRocket* pRocket = SpawnDmlRocket(0, false);
+	if (pRocket && m_iFlightpathType == 2)
 	{
-		pRocket->m_hEnemy = pTarget;
-		EMIT_SOUND(m_pPlayer->edict(), CHAN_ITEM, "weapons/dml_lock.wav", 1.0, ATTN_NORM);
+		CBaseEntity* pLock = FindLockOnTarget();
+		if (!pLock)
+			pLock = pTarget;
+		if (pLock)
+			pRocket->m_hEnemy = pLock;
 	}
 
-	EMIT_SOUND(m_pPlayer->edict(), CHAN_WEAPON, "weapons/dml_fire.wav", 1.0, ATTN_NORM);
+	m_pPlayer->pev->punchangle.x -= 2.0f;
 	pev->effects |= EF_MUZZLEFLASH;
-	// Retail: Schuss-Sequenz "fire" (Index 5, v_dml.mdl); Original-Sendung an PrimaryAttack belegt (findings/weapons/anim_index_abgleich_2026-11-01.md).
-	SendWeaponAnim(5);
-
-	m_pPlayer->pev->punchangle.x -= 3;
-
-	m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 1.0;
-	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0;
+	m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.75f;
+	m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
 
 	if (m_iClip == 0)
 		EMIT_SOUND(m_pPlayer->edict(), CHAN_ITEM, "weapons/dml_reload.wav", 1.0, ATTN_NORM);
+
+	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+		ALERT(at_console, UTIL_VarArgs("[dml] single: launch=%d flight=%d payload=%d detonate=%d ziel=%d enemy=%d clip=%d\n",
+			m_iLaunchType, m_iFlightpathType,
+			pRocket ? pRocket->m_iPayloadType : -1, pRocket ? pRocket->m_iDetonateType : -1,
+			(pTarget != nullptr) ? 1 : 0,
+			(pRocket && pRocket->m_hEnemy != nullptr) ? 1 : 0, m_iClip));
+}
+
+// Retail FUN_10082ba0: Doppel-/Spiralpaar (Flightpath 3). Ab 2 Schuss zwei
+// Geschwisterraketen (Sides 1/2, sibling-Referenzen), bei Rest-Clip 1 nur
+// eine Rakete; Rueckstoss -2.
+void CDml::FireSpiralPair()
+{
+	if (m_iClip >= 2)
+	{
+		m_iClip -= 2;
+		EMIT_SOUND(m_pPlayer->edict(), CHAN_WEAPON, "weapons/dml_fire.wav", 1.0, ATTN_NORM);
+		if (m_iClip == 0 || m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0)
+			SendWeaponAnim(5);
+
+		CDmlRocket* pA = SpawnDmlRocket(-1, true);
+		CDmlRocket* pB = SpawnDmlRocket(1, true);
+		if (pA && pB)
+		{
+			pA->m_hSibling = pB;
+			pB->m_hSibling = pA;
+		}
+
+		m_pPlayer->pev->punchangle.x -= 2.0f;
+		m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.75f;
+		m_flTimeWeaponIdle = UTIL_WeaponTimeBase() + 2.0f;
+
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, UTIL_VarArgs("[dml] spiral: rakete=2 launch=%d flight=%d clip=%d\n",
+				m_iLaunchType, m_iFlightpathType, m_iClip));
+	}
+	else if (m_iClip == 1)
+	{
+		m_iClip--;
+		SendWeaponAnim(5);
+		EMIT_SOUND(m_pPlayer->edict(), CHAN_WEAPON, "weapons/dml_fire.wav", 1.0, ATTN_NORM);
+		SpawnDmlRocket(0, true);
+		m_pPlayer->pev->punchangle.x -= 2.0f;
+		m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.75f;
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, UTIL_VarArgs("[dml] spiral: rakete=1 launch=%d flight=%d clip=%d\n",
+				m_iLaunchType, m_iFlightpathType, m_iClip));
+	}
+	else
+	{
+		PlayEmptySound();
+		m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.25f;
+	}
+}
+
+// Retail CDml::PrimaryAttack (0x100829e0): LAUNCH (+0xc4) und FLIGHTPATH
+// (+0xc8) steuern den Schuss:
+//   Launch 1 (WHEN FIRED): schiesst sofort; Flightpath 1/2 -> Einzelschuss,
+//     Flightpath 3 (SPIRAL) -> Doppelpaar.
+//   Launch 2 (WHEN TARGETTED): schiesst nur mit Lock-Ziel (sonst kein Schuss,
+//     kein Ammo-Abzug, NextAttack +0.1; bei Clip 0 Auto-Reload nach 2 s);
+//     Flightpath 3 -> Doppelpaar + NextAttack +0.75, sonst Einzelschuss.
+//   Launch 3/4 (unbelegte Optionswerte): kein Schuss (ausser Spiral).
+// Flightpath: 1 guided (FollowThink; ohne laser_spot gerade), 2 homing
+// (TrackTarget mit Lock-Ziel), 3 spiral (RocketThink, Paar).
+void CDml::PrimaryAttack()
+{
+	if (m_iClip <= 0)
+	{
+		if (m_iLaunchType == 2 && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] > 0
+			&& (gpGlobals->time - m_flLastShot) > 2.0f)
+		{
+			Reload();
+			return;
+		}
+		PlayEmptySound();
+		m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.25;
+		return;
+	}
+
+	m_flLastShot = gpGlobals->time;
+
+	CBaseEntity* pTarget = nullptr;
+	if (m_iLaunchType == 2)
+	{
+		pTarget = FindLockOnTarget();
+		m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.1f;
+		if (!pTarget)
+		{
+			if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+				ALERT(at_console, "[dml] kein lock-ziel (launch=2)\n");
+			return;
+		}
+		EMIT_SOUND(m_pPlayer->edict(), CHAN_ITEM, "weapons/dml_lock.wav", 1.0, ATTN_NORM);
+
+		if (m_iFlightpathType == 3)
+		{
+			FireSpiralPair();
+			m_flNextPrimaryAttack = UTIL_WeaponTimeBase() + 0.75f;
+			return;
+		}
+	}
+	else
+	{
+		if (m_iFlightpathType == 3)
+		{
+			FireSpiralPair();
+			return;
+		}
+		if (m_iLaunchType != 1)
+			return;
+	}
+
+	FireSingleRocket(pTarget);
 }
 
 // Empfaenger fuer "cust_<Option><Wert>" (dlls/client.cpp, Retail FUN_100405b0).
@@ -773,16 +1115,21 @@ void CDml::ApplyCustomSetting(char option, int value)
 		m_iPayloadType = value;
 	}
 
-	// Retail 0x10082840 spielt "weapons/dml_customize.wav" hoechstens alle 4 s
-	// (Pitch 0.95..1.0, Kanal 0x5d + Zufall 0..14).
+	// Retail 0x10082840: hoechstens alle 4 s (Feld +0x2e) SendWeaponAnim(6,0)
+	// (Vtable +0x150) und danach "weapons/dml_customize.wav" auf Kanal 1 mit
+	// Lautstaerke 0.95..1.0 (RANDOM_FLOAT), Attenuation 0.8 und Pitch
+	// 93..107 (0x5d + Zufall 0..14). Frueher standen Lautstaerke 1.0 und
+	// Pitch 100..114 im Port - das war vertauscht/umgekehrt.
 	if (m_pPlayer && gpGlobals->time > m_flNextCustomSound)
 	{
-		// EMIT_SOUND_DYN dieses SDK kennt keinen separaten Pitch-Parameter; der
-		// Retail-Zufall 0.95..1.0 ist deshalb nicht abgebildet.
-		EMIT_SOUND_DYN(m_pPlayer->edict(), CHAN_ITEM + 1,
-			"weapons/dml_customize.wav", 1.0, ATTN_NORM, 0,
-			100 + RANDOM_LONG(0, 14));
+		SendWeaponAnim(6, 0);
+		EMIT_SOUND_DYN(m_pPlayer->edict(), CHAN_WEAPON,
+			"weapons/dml_customize.wav", RANDOM_FLOAT(0.95f, 1.0f), 0.8f, 0,
+			0x5d + RANDOM_LONG(0, 14));
 		m_flNextCustomSound = gpGlobals->time + 4.0f;
+		if (CVAR_GET_FLOAT("gm_info") > 0.0f)
+			ALERT(at_console, UTIL_VarArgs("[dml] anpassung: option=%c wert=%d anim=6 t=%.2f\n",
+				option, value, gpGlobals->time));
 	}
 
 	SendCustomSliders();
@@ -833,6 +1180,7 @@ void CDml::SecondaryAttack()
 		pRocket->pev->angles = m_pPlayer->pev->v_angle;
 		pRocket->pev->origin = vecSrc + gpGlobals->v_right * (i * 6);
 		pRocket->m_bGuided = false;
+		pRocket->m_iFlightpathType = 3;
 		pRocket->m_iSide = iIdx + 1;
 		pRocket->m_bSpiralFlightpath = bSpiral;
 		if (m_pPlayer->HasPlayerItemFromID(WEAPON_CUST_DMLPAYLOAD))

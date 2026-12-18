@@ -1353,7 +1353,7 @@ public:
 	void Spawn() override;
 	void Precache() override;
 	bool KeyValue(KeyValueData* pkvd) override;
-	void Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value) override;
+	void UseToggle(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value);
 	bool Save(CSave& save) override;
 	bool Restore(CRestore& restore) override;
 	static TYPEDESCRIPTION m_SaveData[];
@@ -1374,45 +1374,53 @@ public:
 		m_flRadiusStep = radiusStep;
 		m_iTrans = trans;
 		m_iTransStep = transStep;
-		m_iNumTracers = numTracers;
-		m_iShockwave = shockwave;
-		m_iImplosion = implosion;
-		m_flShakeDuration = shakeDuration;
+		m_iTracers = numTracers;
+		m_bShockwave = shockwave != 0;
+		m_bImplosion = implosion != 0;
+		m_iShakeDuration = shakeDuration;
 		m_flFadeTime = fadeTime;
-		m_flFadeHoldTime = fadeHoldTime;
+		m_flHoldTime = fadeHoldTime;
 		Precache();
 		ExplodeEvent();
 	}
 
-	float m_flMaxRadius = 200;
+	// Retail constructor 0x10067860 only writes the vtable (engine private
+	// data is zeroed); there are no in-class nonzero defaults. Mappers supply
+	// values through KeyValue; helper spawns use ConfigureAndFire explicitly.
+	float m_flMaxRadius = 0;
 
 private:
-	float m_flRadiusStep = 4;
-	int m_iTrans = 255;
-	int m_iTransStep = 5;
-	int m_iNumTracers = 1;
-	int m_iShockwave = 1;
-	int m_iImplosion = 0;
-	float m_flShakeDuration = 0;
+	float m_flRadiusStep = 0;
+	int m_iTrans = 0;
+	int m_iTransStep = 0;
+	int m_iTracers = 0;
+	int m_bShockwave = 0;
+	int m_bImplosion = 0;
+	float m_iShakeDuration = 0;
+	Vector m_vFadeColor = Vector(0, 0, 0);
 	float m_flFadeTime = 0;
-	float m_flFadeHoldTime = 0.1;
+	float m_flHoldTime = 0;
 	int m_iSpriteRing = 0;
+	unsigned short m_usExplodeEvent = 0;
 };
 LINK_ENTITY_TO_CLASS(sphere_explosion, CSphereExplosion);
 
+// Retail table 0x101244d0 (11 descriptors): effect keyvalues, fade colour
+// vector and hold time. m_iSpriteRing and m_usExplodeEvent are runtime
+// precache indices and are not saved by retail.
 TYPEDESCRIPTION CSphereExplosion::m_SaveData[] =
 {
 	DEFINE_FIELD(CSphereExplosion, m_flMaxRadius, FIELD_FLOAT),
 	DEFINE_FIELD(CSphereExplosion, m_flRadiusStep, FIELD_FLOAT),
 	DEFINE_FIELD(CSphereExplosion, m_iTrans, FIELD_INTEGER),
 	DEFINE_FIELD(CSphereExplosion, m_iTransStep, FIELD_INTEGER),
-	DEFINE_FIELD(CSphereExplosion, m_iNumTracers, FIELD_INTEGER),
-	DEFINE_FIELD(CSphereExplosion, m_iShockwave, FIELD_INTEGER),
-	DEFINE_FIELD(CSphereExplosion, m_iImplosion, FIELD_INTEGER),
-	DEFINE_FIELD(CSphereExplosion, m_flShakeDuration, FIELD_FLOAT),
+	DEFINE_FIELD(CSphereExplosion, m_iTracers, FIELD_INTEGER),
+	DEFINE_FIELD(CSphereExplosion, m_bShockwave, FIELD_BOOLEAN),
+	DEFINE_FIELD(CSphereExplosion, m_bImplosion, FIELD_BOOLEAN),
+	DEFINE_FIELD(CSphereExplosion, m_iShakeDuration, FIELD_FLOAT),
+	DEFINE_FIELD(CSphereExplosion, m_vFadeColor, FIELD_VECTOR),
 	DEFINE_FIELD(CSphereExplosion, m_flFadeTime, FIELD_FLOAT),
-	DEFINE_FIELD(CSphereExplosion, m_flFadeHoldTime, FIELD_FLOAT),
-	DEFINE_FIELD(CSphereExplosion, m_iSpriteRing, FIELD_INTEGER),
+	DEFINE_FIELD(CSphereExplosion, m_flHoldTime, FIELD_FLOAT),
 };
 
 IMPLEMENT_SAVERESTORE(CSphereExplosion, CBaseEntity);
@@ -1421,7 +1429,9 @@ void CSphereExplosion::Precache()
 {
 	PrecacheModel("models/null.mdl");
 	m_iSpriteRing = PrecacheModel("sprites/clustershock.spr");
-	UTIL_PrecacheOther("sphere_explosion_chunk");
+	// Retail 0x10067870 precaches events/sphereexplode.sc with PrecacheEvent(1,...);
+	// the client hooks EV_SphereExplode for this event.
+	m_usExplodeEvent = PrecacheEvent(1, "events/sphereexplode.sc");
 }
 
 void CSphereExplosion::Spawn()
@@ -1433,6 +1443,11 @@ void CSphereExplosion::Spawn()
 	pev->movetype = MOVETYPE_NONE;
 	pev->solid = SOLID_NOT;
 	UTIL_SetSize(pev, g_vecZero, g_vecZero);
+	// Retail Spawn 0x100678b0 clears the base think/touch callbacks and stores
+	// UseToggle in m_pfnUse (slot +0x18 in retail layout); Use is not overridden.
+	SetThink(nullptr);
+	SetTouch(nullptr);
+	SetUse(&CSphereExplosion::UseToggle);
 }
 
 bool CSphereExplosion::KeyValue(KeyValueData* pkvd)
@@ -1459,22 +1474,22 @@ bool CSphereExplosion::KeyValue(KeyValueData* pkvd)
 	}
 	else if (FStrEq(pkvd->szKeyName, "numtracers"))
 	{
-		m_iNumTracers = atoi(pkvd->szValue);
+		m_iTracers = atoi(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "shockwave"))
 	{
-		m_iShockwave = atoi(pkvd->szValue);
+		m_bShockwave = atoi(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "implosion"))
 	{
-		m_iImplosion = atoi(pkvd->szValue);
+		m_bImplosion = atoi(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "shakeduration"))
 	{
-		m_flShakeDuration = atof(pkvd->szValue);
+		m_iShakeDuration = atof(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "fadetime"))
@@ -1484,14 +1499,14 @@ bool CSphereExplosion::KeyValue(KeyValueData* pkvd)
 	}
 	else if (FStrEq(pkvd->szKeyName, "fadeholdtime"))
 	{
-		m_flFadeHoldTime = atof(pkvd->szValue);
+		m_flHoldTime = atof(pkvd->szValue);
 		return true;
 	}
 
 	return CBaseEntity::KeyValue(pkvd);
 }
 
-void CSphereExplosion::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value)
+void CSphereExplosion::UseToggle(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value)
 {
 	SetThink(&CSphereExplosion::ExplodeEvent);
 	pev->nextthink = gpGlobals->time;
@@ -1499,32 +1514,34 @@ void CSphereExplosion::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TY
 
 void CSphereExplosion::ExplodeEvent()
 {
-	MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
-	WRITE_BYTE(TE_EXPLOSION);
-	WRITE_COORD(pev->origin.x);
-	WRITE_COORD(pev->origin.y);
-	WRITE_COORD(pev->origin.z);
-	WRITE_SHORT(m_iSpriteRing);
-	WRITE_BYTE((byte)(m_flMaxRadius / 10));
-	WRITE_BYTE(15);
-	WRITE_BYTE(TE_EXPLFLAG_NOSOUND | (m_iNumTracers != 0 ? 0 : TE_EXPLFLAG_NOPARTICLES));
-	MESSAGE_END();
+	// Retail CSphereExplosion::ExplodeEvent @0x10067d30:
+	// 1) PlaybackEvent(0, edict, m_usExplodeEvent, 0, g_vecZero, g_vecZero,
+	//    m_flMaxRadius, m_flRadiusStep, m_iTrans, m_iTransStep,
+	//    m_iTracers, m_bImplosion). The client event script
+	//    events/sphereexplode.sc renders the growing burst/tracers.
+	PLAYBACK_EVENT_FULL(0, edict(), m_usExplodeEvent, 0.0f, g_vecZero, g_vecZero,
+		m_flMaxRadius, m_flRadiusStep, m_iTrans, m_iTransStep,
+		m_iTracers, m_bImplosion);
 
-	if (m_iShockwave != 0)
+	// 2) Optional shockwave (TE_BEAMCYLINDER). Retail 0x10067d7d..0x10067e38:
+	// starts at origin.z+8 (0x100ea87c = 8.0), ends at origin.z+8+maxRadius*1.5
+	// (double 0x100e99b0 = 1.5), and writes the life byte as
+	// (int)(maxRadius / (radiusStep * 30.0) * 10.0) via __ftol (truncation;
+	// 0x100e937c = 30.0, 0x100e99c4 = 10.0; no +0.5 rounding).
+	if (m_bShockwave != 0)
 	{
 		MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
 		WRITE_BYTE(TE_BEAMCYLINDER);
 		WRITE_COORD(pev->origin.x);
 		WRITE_COORD(pev->origin.y);
-		WRITE_COORD(pev->origin.z + 24.0f);
+		WRITE_COORD(pev->origin.z + 8.0f);
 		WRITE_COORD(pev->origin.x);
 		WRITE_COORD(pev->origin.y);
-		WRITE_COORD(pev->origin.z + 24.0f + m_flMaxRadius * 1.5f);
+		WRITE_COORD(pev->origin.z + 8.0f + m_flMaxRadius * 1.5f);
 		WRITE_SHORT(m_iSpriteRing);
 		WRITE_BYTE(0); // start frame
 		WRITE_BYTE(0); // frame rate
-		// Retail: ROUND((maxradius / (radiusstep * 8)) * 10).
-		WRITE_BYTE((int)(m_flMaxRadius * 10.0f / (m_flRadiusStep * 8.0f) + 0.5f));
+		WRITE_BYTE((int)(m_flMaxRadius * 10.0f / (m_flRadiusStep * 30.0f)));
 		WRITE_BYTE(16);
 		WRITE_BYTE(0);
 		WRITE_BYTE(255);
@@ -1535,30 +1552,16 @@ void CSphereExplosion::ExplodeEvent()
 		MESSAGE_END();
 	}
 
-	// Retail's FGD defines numtracers as a boolean for exactly 15 visual
-	// tracers. The prior model chunks were a non-Retail physics extension.
-	if (m_iNumTracers != 0)
-	{
-		for (int i = 0; i < 15; ++i)
-		{
-			const Vector vecEnd = pev->origin + Vector(RANDOM_FLOAT(-1, 1), RANDOM_FLOAT(-1, 1), RANDOM_FLOAT(-1, 1)).Normalize() * RANDOM_FLOAT(100.0f, m_flMaxRadius);
-			MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pev->origin);
-			WRITE_BYTE(TE_TRACER);
-			WRITE_COORD(pev->origin.x);
-			WRITE_COORD(pev->origin.y);
-			WRITE_COORD(pev->origin.z);
-			WRITE_COORD(vecEnd.x);
-			WRITE_COORD(vecEnd.y);
-			WRITE_COORD(vecEnd.z);
-			MESSAGE_END();
-		}
-	}
+	// 3) Optional screen shake: UTIL_ScreenShake(origin, 25, 150,
+	//    m_iShakeDuration, 3600) - exact Retail constants 0x41c80000/0x43160000/
+	//    0x45610000.
+	if (m_iShakeDuration != 0)
+		UTIL_ScreenShake(pev->origin, 25.0, 150.0, m_iShakeDuration, 3600.0);
 
-	if (m_flShakeDuration != 0)
-		UTIL_ScreenShake(pev->origin, 25.0, 150.0, m_flShakeDuration, 3600.0);
-
+	// 4) Optional screen fade: 0x1005ee40 = UTIL_ScreenFadeAll(
+	//    m_vFadeColor, m_flFadeTime, m_flHoldTime, 150, FFADE_IN(0)).
 	if (m_flFadeTime != 0)
-		UTIL_ScreenFadeAll(Vector(0, 0, 0), m_flFadeTime, m_flFadeHoldTime, 150, FFADE_IN);
+		UTIL_ScreenFadeAll(m_vFadeColor, m_flFadeTime, m_flHoldTime, 150, FFADE_IN);
 
 	UTIL_Remove(this);
 }

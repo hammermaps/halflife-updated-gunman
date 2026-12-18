@@ -344,23 +344,17 @@ void CCineMonster::PossessEntity()
 			break;
 
 		case 1:
-		case 6: // Gunman: walk and face player (facing policy is controller-owned)
 			pTarget->m_scriptState = SCRIPT_WALK_TO_MARK;
 			DelayStart(true);
 			break;
 
 		case 2:
-		case 7: // Gunman: run and face player (facing policy is controller-owned)
 			pTarget->m_scriptState = SCRIPT_RUN_TO_MARK;
 			DelayStart(true);
 			break;
 
-		case 8: // Gunman: turn and face player
-			// Keep a valid scripted state while the unreconstructed cinematic
-			// controller owns selection of the player to face. Do not use the
-			// local client here: Co-op needs a deterministic server policy.
-			pTarget->m_scriptState = SCRIPT_WAIT;
-			break;
+		// Retail PossessEntity @ 0x1004ce80 handles only moves 0, 1, 2 and 4;
+		// 6/7/8 (walk/run/turn-to-player) are dispatched by GetScheduleOfType.
 
 		case 4:
 			UTIL_SetOrigin(pTarget->pev, pev->origin);

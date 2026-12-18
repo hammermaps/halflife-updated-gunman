@@ -519,6 +519,27 @@ void CBaseMonster::RunTask(Task_t* pTask)
 		}
 	}
 	break;
+	// Gunman extension tasks 90..93 (retail RunTask @ 0x1004a8b0).
+	case TASK_GUNMAN_HOP:
+	case TASK_GUNMAN_LAND:
+	case TASK_GUNMAN_FLINCH:
+	{
+		if (m_fSequenceFinished)
+			TaskComplete();
+		break;
+	}
+	case TASK_GUNMAN_FLY:
+	{
+		if (!FBitSet(pev->flags, FL_ONGROUND))
+		{
+			if (!m_fSequenceFinished)
+				break;
+			m_IdealActivity = ACT_FLY;
+			break;
+		}
+		TaskComplete();
+		break;
+	}
 	case TASK_WAIT_FOR_SCRIPT:
 	{
 		if (m_pCine->m_iDelay <= 0 && gpGlobals->time >= m_pCine->m_startTime)
@@ -534,7 +555,14 @@ void CBaseMonster::RunTask(Task_t* pTask)
 	}
 	case TASK_PLAY_SCRIPT:
 	{
-		if (m_fSequenceFinished)
+		// Eine schleifende Sequenz (STUDIO_LOOPING, z.B. dock#idle/repair#idle)
+		// ist nie "fertig": DispatchAnimEvents setzt m_fSequenceFinished durch
+		// seine 0.1s-Vorschau schon bis zu 0.1s vor dem Loop-Wrap. Fuer
+		// scripted_sequence wuerde SequenceDone dann jedes Mal CineCleanup +
+		// Neustart mit pev->frame=0 ausloesen; die Animation springt sichtbar
+		// an den Anfang zurueck und wiederholt sich. Nicht-schleifende
+		// Script-Sequenzen bleiben unveraendert.
+		if (m_fSequenceFinished && !m_fSequenceLoops)
 		{
 			m_pCine->SequenceDone(this);
 		}
@@ -570,20 +598,41 @@ void CBaseMonster::SetTurnActivity()
 //=========================================================
 void CBaseMonster::StartTask(Task_t* pTask)
 {
-	// Retail CBaseMonster::StartTask handles private task 0x5f globally:
-	// select ACT_IDLE and complete unless TASK_FAILED is already set.
-	// This task lies beyond the SDK's shared task enum, so keep its verified
-	// numeric value local to the dispatcher.
-	if (pTask->iTask == 0x5f)
+	switch (pTask->iTask)
 	{
+	// Gunman CBaseMonster extensions 90..95 (retail StartTask @ 0x1004b030).
+	case TASK_GUNMAN_HOP:
+		m_IdealActivity = ACT_HOP;
+		break;
+	case TASK_GUNMAN_FLY:
+		m_IdealActivity = ACT_FLY;
+		break;
+	case TASK_GUNMAN_LAND:
+		m_IdealActivity = ACT_LAND;
+		break;
+	case TASK_GUNMAN_FLINCH:
+		m_IdealActivity = (LookupActivity(ACT_BIG_FLINCH) != ACTIVITY_NOT_AVAILABLE)
+							  ? ACT_BIG_FLINCH
+							  : ACT_SMALL_FLINCH;
+		break;
+	case TASK_FACE_SCRIPT_PLAYER:
+	{
+		if (m_hTargetEnt != NULL)
+		{
+			CBaseEntity* pPlayer = UTIL_FindEntityByClassname(NULL, "player");
+			if (pPlayer != NULL)
+				pev->ideal_yaw = UTIL_VecToYaw(pPlayer->pev->origin - pev->origin);
+		}
+		TaskComplete();
+		m_IdealActivity = ACT_IDLE;
+		RouteClear();
+		break;
+	}
+	case TASK_GUNMAN_IDLE_ACTIVITY:
 		m_IdealActivity = ACT_IDLE;
 		if (!HasConditions(bits_COND_TASK_FAILED))
 			TaskComplete();
-		return;
-	}
-
-	switch (pTask->iTask)
-	{
+		break;
 	case TASK_TURN_RIGHT:
 	{
 		float flCurrentYaw;

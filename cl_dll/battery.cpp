@@ -77,6 +77,8 @@ bool CHudBattery::Draw(float flTime)
 {
 	if ((gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH) != 0)
 		return true;
+	if (gHUD.m_Tank.IsActive())
+		return true;
 
 	// Retail client.dll CHudBattery::Draw (0x10027180-0x10027304) zeichnet
 	// KEINE suit_empty/suit_full-Grafik: links im Blechpanel sitzt der

@@ -146,6 +146,10 @@ private:
 	WEAPON* m_pWeapon;
 	int m_HUD_bucket0;
 	int m_HUD_selection;
+	int m_HUD_glowBracketLeft;
+	int m_HUD_glowBracketRight;
+	int m_HUD_glowWeapon[9];
+	int m_HUD_glowWeaponNo[9];
 };
 
 //
@@ -226,6 +230,7 @@ public:
 	bool MsgFunc_TankBody(const char* pszName, int iSize, void* pbuf);
 	bool MsgFunc_TurretPos(const char* pszName, int iSize, void* pbuf);
 	void UserCmd_Honk();
+	bool IsActive() const { return (m_iFlags & HUD_ACTIVE) != 0; }
 
 private:
 	int m_iBodyState = 0;

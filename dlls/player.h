@@ -166,6 +166,7 @@ public:
 	bool m_fWeapon; // Set this to false to force a reset of the current weapon HUD info
 
 	EHANDLE m_pTank;		 // currently controlled tank; Retail player save descriptor: FIELD_EHANDLE at +0x450
+	EHANDLE m_pVehicle;	 // Retail m_pVehicle, FIELD_EHANDLE at player +0x270 (driving vehicle link)
 	bool m_fHasTankGas = false; // Retail m_bGasTank, FIELD_BOOLEAN at player +0x278
 	bool m_fTankGasFlag279 = false; // transient Tank(3) HUD send cache at player +0x279; absent from Retail save descriptor
 	EHANDLE m_hViewEntity;	 // The view entity being used, or null if the player is using itself as the view entity

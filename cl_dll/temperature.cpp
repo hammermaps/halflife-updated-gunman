@@ -36,7 +36,9 @@ bool CHudTemperature::Init()
 
 bool CHudTemperature::VidInit()
 {
-	m_HUD_temperature = gHUD.GetSpriteIndex("temperature");
+	// Aus der 128x32-TGA gfx/vgui/640_temperature.tga erzeugter Sprite
+	// (transparenter Innenraum, Rahmen + TEMPERATURE-Beschriftung).
+	m_HUD_temperature = gHUD.GetSpriteIndex("temperature_panel");
 	m_iFlags |= HUD_ACTIVE;
 	return true;
 }
@@ -92,56 +94,46 @@ bool CHudTemperature::Draw(float flTime)
 
 	const int x0 = ScreenWidth / 2 - TEMP_BAR_OFFSET_X;
 	const int y0 = ScreenHeight - TEMP_BAR_OFFSET_Y;
+	(void)x0; (void)y0;
 	const int px = ScreenWidth / 2 - TEMP_PANEL_HALF_W;
-	const int py = ScreenHeight - TEMP_PANEL_BOTTOM;
+	// Retail 02-07-25: 128x32-Panel "temperature_panel" (aus der VGUI-TGA)
+	// mittig, 14 px vom unteren Rand (Zelloberkante = H-46). Innenraum
+	// (x 11..117, y 7..24) ist transparent; die Farbe wird davor gezeichnet
+	// und scheint durch. Fruehere Naeherung mit dials.spr + g_bar zeigte
+	// stattdessen eine weisse Skala mit darueberliegendem Balken.
+	const int py = ScreenHeight - 46;
 
-	// Rahmen/Beschriftung zuerst (Sprite "temperature", Panel-Position 0,25).
-	if (m_HUD_temperature >= 0)
+	if (m_HUD_temperature >= 0 && m_iHeat > 0)
 	{
-		SPR_Set(gHUD.GetSprite(m_HUD_temperature), 255, 255, 255);
-		SPR_DrawHoles(0, px, py + 25, &gHUD.GetSpriteRect(m_HUD_temperature));
-	}
-
-	// Fuellung als Sprite-Overlay "g_bar" (160x24) in der Skalenleiste der
-	// Zelle "temperature": das Band liegt 17..21 px unter der Zelloberkante.
-	// Vorher wurde ein FillRGBA-Rechteck ueber die Beschriftung gelegt — der
-	// Balken sass dadurch nicht in der Skala (Nutzerbefund 2026-11-21).
-	const int iBarIdx = gHUD.GetSpriteIndex("g_bar");
-	if (iBarIdx >= 0 && m_iHeat > 0)
-	{
-		Rect rcBar = gHUD.GetSpriteRect(iBarIdx);
-		Rect r = rcBar;
-		// Senkrecht mittig in der Skala (Zelle 0..31, Mitte 16): Balken ueber
-		// die mittleren 10 Zeilen, nicht nur in der oberen Rille.
-		r.top = rcBar.top + 8;
-		r.bottom = rcBar.top + 18;
-		// Nur so viele Quellpixel wie die Skala breit ist (56 px), sonst
-		// laeuft der 160-px-Balken rechts aus der Anzeige heraus.
-		r.right = rcBar.left + (int)(56.0f * V_min(100, m_iHeat) / 100.0f);
-
 		int fr = 0, fg = 255, fb = 0;
 		if (m_iHeat >= 76)
 		{
 			fr = 255;
 			fg = 32;
+			fb = 0;
 		}
 		else if (m_iHeat >= 51)
 		{
 			fr = 255;
 			fg = 200;
+			fb = 0;
 		}
 
-		SPR_Set(gHUD.GetSprite(iBarIdx), fr, fg, fb);
-		SPR_DrawAdditive(0, px + 5, py + 25 + 11, &r);
+		const int iFillW = (107 * V_min(100, m_iHeat)) / 100;
+		FillRGBA(px + 11, py + 7, iFillW, 18, fr, fg, fb, 255);
+		SPR_Set(gHUD.GetSprite(m_HUD_temperature), 255, 255, 255);
+		SPR_DrawAdditive(0, px, py, &gHUD.GetSpriteRect(m_HUD_temperature));
 	}
 
-	// Warntexte nach Hitzestufe (nur eine Stufe gleichzeitig).
+	// Warntexte nach Hitzestufe (nur eine Stufe gleichzeitig), oberhalb des
+	// Panels statt hineinragend.
+	const int iWarnY = py - gHUD.m_iFontHeight - 2;
 	if (m_iHeat >= 51 && m_iHeat < 76)
-		gHUD.DrawHudString(px + 20, py, ScreenWidth, "Warning", 255, 255, 0);
+		gHUD.DrawHudString(px + 20, iWarnY, ScreenWidth, "Warning", 255, 255, 0);
 	else if (m_iHeat >= 76 && m_iHeat < 99)
-		gHUD.DrawHudString(px + 25, py, ScreenWidth, "Danger", 255, 10, 10);
+		gHUD.DrawHudString(px + 25, iWarnY, ScreenWidth, "Danger", 255, 10, 10);
 	else if (m_iHeat >= 99)
-		gHUD.DrawHudString(px, py, ScreenWidth, "MALFUNCTION", 255, 10, 10);
+		gHUD.DrawHudString(px, iWarnY, ScreenWidth, "MALFUNCTION", 255, 10, 10);
 
 	return true;
 }

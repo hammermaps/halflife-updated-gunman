@@ -293,6 +293,15 @@ bool CHudHealth::Draw(float flTime)
 		return true;
 	}
 
+	// Retail-Referenz 01-47-23: im Panzer zeigt die linke untere Ecke nur das
+	// Tank-HUD (cyan), keine Health-/Armor-Anzeige. Sonst ueberlappt die
+	// Standardanzeige mit den Tank-Body-/Turret-Sprites.
+	if (gHUD.m_Tank.IsActive())
+	{
+		VGui_UpdateGunmanHud(false, false);
+		return true;
+	}
+
 	if (0 == m_hSprite)
 		m_hSprite = LoadSprite(PAIN_NAME);
 

@@ -57,6 +57,8 @@ typedef enum
 	TLK_SMELL,
 	TLK_WOUND,
 	TLK_MORTAL,
+	TLK_KILL,   // Gunman-specific extra sentence groups (retail m_szGrp has 20 slots)
+	TLK_ATTACK,
 
 	TLK_CGROUPS, // MUST be last entry
 } TALKGROUPNAMES;

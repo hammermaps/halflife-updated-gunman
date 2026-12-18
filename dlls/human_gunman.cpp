@@ -32,6 +32,7 @@
 #include "defaultai.h"
 #include "weapons.h"
 #include "soundent.h"
+#include "player.h"
 
 #define GUNMAN_AE_SHOOT 1
 
@@ -115,30 +116,30 @@ private:
 	int m_iHealthValue = 80;
 	int m_iGunState = 1; // 1 = Drawn, 2 = None (per FGD; no "Holstered" choice for this variant)
 
-	int m_iszAnswer = 0;
-	int m_iszQuestion = 0;
-	int m_iszIdle = 0;
-	int m_iszStare = 0;
-	int m_iszUseSentence = 0;
-	int m_iszUnUseSentence = 0;
-	int m_iszStop = 0;
-	int m_iszNoShoot = 0;
-	int m_iszHello = 0;
-	int m_iszPlHurt1 = 0;
-	int m_iszPlHurt2 = 0;
-	int m_iszPlHurt3 = 0;
-	int m_iszPHello = 0;
-	int m_iszPIdle = 0;
-	int m_iszPQuestion = 0;
-	int m_iszSmell = 0;
-	int m_iszWound = 0;
-	int m_iszMortal = 0;
-	int m_iszKill = 0;	 // Gunman-only, no stock TLK_ slot - see file header comment
-	int m_iszAttack = 0; // Gunman-only, no stock TLK_ slot - see file header comment
+	int m_iszTLK_ANSWER = 0;
+	int m_iszTLK_QUESTION = 0;
+	int m_iszTLK_IDLE = 0;
+	int m_iszTLK_STARE = 0;
+	int m_iszTLK_USE = 0;
+	int m_iszTLK_UNUSE = 0;
+	int m_iszTLK_STOP = 0;
+	int m_iszTLK_NOSHOOT = 0;
+	int m_iszTLK_HELLO = 0;
+	int m_iszTLK_PLHURT1 = 0;
+	int m_iszTLK_PLHURT2 = 0;
+	int m_iszTLK_PLHURT3 = 0;
+	int m_iszTLK_PHELLO = 0;
+	int m_iszTLK_PIDLE = 0;
+	int m_iszTLK_PQUESTION = 0;
+	int m_iszTLK_SMELL = 0;
+	int m_iszTLK_WOUND = 0;
+	int m_iszTLK_MORTAL = 0;
+	int m_iszTLK_KILL = 0;	 // Gunman-only extra sentence group (retail m_szGrp[18..19])
+	int m_iszTLK_ATTACK = 0; // Gunman-only extra sentence group (retail m_szGrp[18..19])
 	unsigned short m_usShotEvent = 0;
 	bool m_bHasAmmo = true;
-	float m_flPainTime = 0.0f;
-	float m_flCheckAttackTime = 0.0f;
+	float m_painTime = 0.0f;
+	float m_checkAttackTime = 0.0f;
 	bool m_bLastAttackCheck = false;
 };
 LINK_ENTITY_TO_CLASS(monster_human_gunman, CFriendlyGunman);
@@ -155,31 +156,31 @@ IMPLEMENT_CUSTOM_SCHEDULES(CFriendlyGunman, CTalkMonster);
 
 TYPEDESCRIPTION CFriendlyGunman::m_SaveData[] =
 		{
-			DEFINE_FIELD(CFriendlyGunman, m_flPainTime, FIELD_TIME),
-			DEFINE_FIELD(CFriendlyGunman, m_flCheckAttackTime, FIELD_TIME),
+			DEFINE_FIELD(CFriendlyGunman, m_painTime, FIELD_TIME),
+			DEFINE_FIELD(CFriendlyGunman, m_checkAttackTime, FIELD_TIME),
 			DEFINE_FIELD(CFriendlyGunman, m_bLastAttackCheck, FIELD_BOOLEAN),
 			DEFINE_FIELD(CFriendlyGunman, m_bHasAmmo, FIELD_BOOLEAN),
 			DEFINE_FIELD(CFriendlyGunman, m_iGunState, FIELD_INTEGER),
-			DEFINE_FIELD(CFriendlyGunman, m_iszAnswer, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszQuestion, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszIdle, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszStare, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszUseSentence, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszUnUseSentence, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszStop, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszNoShoot, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszHello, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszPlHurt1, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszPlHurt2, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszPlHurt3, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszPHello, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszPIdle, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszPQuestion, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszSmell, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszWound, FIELD_STRING),
-		DEFINE_FIELD(CFriendlyGunman, m_iszMortal, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszKill, FIELD_STRING),
-			DEFINE_FIELD(CFriendlyGunman, m_iszAttack, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_ANSWER, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_QUESTION, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_IDLE, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_STARE, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_USE, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_UNUSE, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_STOP, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_NOSHOOT, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_HELLO, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_PLHURT1, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_PLHURT2, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_PLHURT3, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_PHELLO, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_PIDLE, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_PQUESTION, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_SMELL, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_WOUND, FIELD_STRING),
+		DEFINE_FIELD(CFriendlyGunman, m_iszTLK_MORTAL, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_KILL, FIELD_STRING),
+			DEFINE_FIELD(CFriendlyGunman, m_iszTLK_ATTACK, FIELD_STRING),
 	};
 
 IMPLEMENT_SAVERESTORE(CFriendlyGunman, CTalkMonster);
@@ -198,106 +199,116 @@ bool CFriendlyGunman::KeyValue(KeyValueData* pkvd)
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_answer"))
 	{
-		m_iszAnswer = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_ANSWER = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_question"))
 	{
-		m_iszQuestion = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_QUESTION = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_idle"))
 	{
-		m_iszIdle = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_IDLE = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
+	// Retail CFriendlyGunman::KeyValue @ 0x100ae8e2 jumps to the gn_idle
+	// store (+0x30c, m_iszTLK_IDLE); m_iszTLK_STARE is never authored here either.
 	else if (FStrEq(pkvd->szKeyName, "gn_stare"))
 	{
-		m_iszStare = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_IDLE = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_use"))
 	{
-		m_iszUseSentence = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_USE = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_unuse"))
 	{
-		m_iszUnUseSentence = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_UNUSE = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_stop"))
 	{
-		m_iszStop = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_STOP = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_noshoot"))
 	{
-		m_iszNoShoot = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_NOSHOOT = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_hello"))
 	{
-		m_iszHello = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_HELLO = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_plhurt1"))
 	{
-		m_iszPlHurt1 = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_PLHURT1 = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_plhurt2"))
 	{
-		m_iszPlHurt2 = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_PLHURT2 = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_plhurt3"))
 	{
-		m_iszPlHurt3 = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_PLHURT3 = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_phello"))
 	{
-		m_iszPHello = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_PHELLO = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_pidle"))
 	{
-		m_iszPIdle = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_PIDLE = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_pquestion"))
 	{
-		m_iszPQuestion = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_PQUESTION = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_smell"))
 	{
-		m_iszSmell = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_SMELL = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_wound"))
 	{
-		m_iszWound = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_WOUND = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_mortal"))
 	{
-		m_iszMortal = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_MORTAL = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_kill"))
 	{
-		m_iszKill = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_KILL = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "gn_attack"))
 	{
-		m_iszAttack = ALLOC_STRING(pkvd->szValue);
+		m_iszTLK_ATTACK = ALLOC_STRING(pkvd->szValue);
 		return true;
 	}
 
 	return CTalkMonster::KeyValue(pkvd);
+}
+
+// Retail TalkInit @ 0x100ae420 contains the same explicit cmp/je null check
+// per sentence slot as CFriendlyUnarmed::TalkInit: an unset m_iszTLK_* stores
+// NULL, not the non-null STRING(0) string-table base pointer.
+static const char* GunmanTalkGroup(int iszString)
+{
+	return FStringNull(iszString) ? nullptr : STRING(iszString);
 }
 
 void CFriendlyGunman::TalkInit()
@@ -310,24 +321,26 @@ void CFriendlyGunman::TalkInit()
 	m_szFriends[0] = "monster_human_gunman";
 	m_szFriends[1] = "monster_human_unarmed";
 
-	m_szGrp[TLK_ANSWER] = STRING(m_iszAnswer);
-	m_szGrp[TLK_QUESTION] = STRING(m_iszQuestion);
-	m_szGrp[TLK_IDLE] = STRING(m_iszIdle);
-	m_szGrp[TLK_STARE] = STRING(m_iszStare);
-	m_szGrp[TLK_USE] = STRING(m_iszUseSentence);
-	m_szGrp[TLK_UNUSE] = STRING(m_iszUnUseSentence);
-	m_szGrp[TLK_STOP] = STRING(m_iszStop);
-	m_szGrp[TLK_NOSHOOT] = STRING(m_iszNoShoot);
-	m_szGrp[TLK_HELLO] = STRING(m_iszHello);
-	m_szGrp[TLK_PLHURT1] = STRING(m_iszPlHurt1);
-	m_szGrp[TLK_PLHURT2] = STRING(m_iszPlHurt2);
-	m_szGrp[TLK_PLHURT3] = STRING(m_iszPlHurt3);
-	m_szGrp[TLK_PHELLO] = STRING(m_iszPHello);
-	m_szGrp[TLK_PIDLE] = STRING(m_iszPIdle);
-	m_szGrp[TLK_PQUESTION] = STRING(m_iszPQuestion);
-	m_szGrp[TLK_SMELL] = STRING(m_iszSmell);
-	m_szGrp[TLK_WOUND] = STRING(m_iszWound);
-	m_szGrp[TLK_MORTAL] = STRING(m_iszMortal);
+	m_szGrp[TLK_ANSWER] = GunmanTalkGroup(m_iszTLK_ANSWER);
+	m_szGrp[TLK_QUESTION] = GunmanTalkGroup(m_iszTLK_QUESTION);
+	m_szGrp[TLK_IDLE] = GunmanTalkGroup(m_iszTLK_IDLE);
+	m_szGrp[TLK_STARE] = GunmanTalkGroup(m_iszTLK_STARE);
+	m_szGrp[TLK_USE] = GunmanTalkGroup(m_iszTLK_USE);
+	m_szGrp[TLK_UNUSE] = GunmanTalkGroup(m_iszTLK_UNUSE);
+	m_szGrp[TLK_STOP] = GunmanTalkGroup(m_iszTLK_STOP);
+	m_szGrp[TLK_NOSHOOT] = GunmanTalkGroup(m_iszTLK_NOSHOOT);
+	m_szGrp[TLK_HELLO] = GunmanTalkGroup(m_iszTLK_HELLO);
+	m_szGrp[TLK_PLHURT1] = GunmanTalkGroup(m_iszTLK_PLHURT1);
+	m_szGrp[TLK_PLHURT2] = GunmanTalkGroup(m_iszTLK_PLHURT2);
+	m_szGrp[TLK_PLHURT3] = GunmanTalkGroup(m_iszTLK_PLHURT3);
+	m_szGrp[TLK_PHELLO] = GunmanTalkGroup(m_iszTLK_PHELLO);
+	m_szGrp[TLK_PIDLE] = GunmanTalkGroup(m_iszTLK_PIDLE);
+	m_szGrp[TLK_PQUESTION] = GunmanTalkGroup(m_iszTLK_PQUESTION);
+	m_szGrp[TLK_SMELL] = GunmanTalkGroup(m_iszTLK_SMELL);
+	m_szGrp[TLK_WOUND] = GunmanTalkGroup(m_iszTLK_WOUND);
+	m_szGrp[TLK_MORTAL] = GunmanTalkGroup(m_iszTLK_MORTAL);
+	m_szGrp[TLK_KILL] = GunmanTalkGroup(m_iszTLK_KILL);
+	m_szGrp[TLK_ATTACK] = GunmanTalkGroup(m_iszTLK_ATTACK);
 	m_voicePitch = 100;
 }
 
@@ -346,17 +359,18 @@ void CFriendlyGunman::Spawn()
 	m_flFieldOfView = VIEW_FIELD_WIDE;
 	m_MonsterState = MONSTERSTATE_NONE;
 
-	m_afCapability = bits_CAP_HEAR | bits_CAP_TURN_HEAD | bits_CAP_DOORS_GROUP | bits_CAP_RANGE_ATTACK1;
-
+	// Retail Spawn @ 0x100ae1d0 writes view_ofs (0,0,50) before SetSize and
+	// MonsterInit (0x100ae2b5); capability 0x7c0 is written *after*
+	// MonsterInit (0x100ae2c1), without bits_CAP_RANGE_ATTACK1 - StartMonster
+	// adds RANGE_ATTACK1 later from the model's ACT_RANGE_ATTACK1 sequence.
 	MonsterInit();
-	// Retail CFriendlyGunman::Spawn @ 0x100ae1d0 writes its eye height after
-	// the model-derived initialization, preserving it for models without
-	// $eyeposition.
-	pev->view_ofs = Vector(0, 0, 50);
+	m_afCapability = bits_CAP_HEAR | bits_CAP_TURN_HEAD | bits_CAP_DOORS_GROUP;
 	SetUse(&CFriendlyGunman::FollowerUse);
 
 	// gunstate 2 = "None" (no visible weapon), body 1; otherwise drawn, body 0.
 	SetBodygroup(1, m_iGunState == 2 ? 1 : 0);
+	// Retail never writes m_bHasAmmo in Spawn (see finding note); keep the
+	// sensible gunstate-derived value for the drop path.
 	m_bHasAmmo = m_iGunState != 2;
 }
 
@@ -396,7 +410,7 @@ void CFriendlyGunman::AlertSound()
 	// Retail 0x100addb0 plays the map-configured gn_attack group whenever
 	// this ally obtains an enemy and is permitted to speak.
 	if (m_hEnemy != nullptr && FOkToSpeak())
-		PlaySentence(STRING(m_iszAttack), RANDOM_FLOAT(2.8f, 3.2f), VOL_NORM, ATTN_IDLE);
+		PlaySentence(m_szGrp[TLK_ATTACK], RANDOM_FLOAT(2.8f, 3.2f), VOL_NORM, ATTN_IDLE);
 }
 
 // BUG FIX (2026-09-05, live gameplay report): "die gunman ... in einer
@@ -548,10 +562,10 @@ void CFriendlyGunman::PainSound()
 {
 	// Retail vtable slot 136 (0x100af000): a 0.5--0.75 second throttle
 	// followed by one of the three precached Barney pain sounds.
-	if (gpGlobals->time < m_flPainTime)
+	if (gpGlobals->time < m_painTime)
 		return;
 
-	m_flPainTime = gpGlobals->time + RANDOM_FLOAT(0.5f, 0.75f);
+	m_painTime = gpGlobals->time + RANDOM_FLOAT(0.5f, 0.75f);
 	switch (RANDOM_LONG(0, 2))
 	{
 	case 0:
@@ -618,7 +632,7 @@ bool CFriendlyGunman::CheckRangeAttack1(float flDot, float flDist)
 	if (!m_hEnemy || flDist > 1024.0f || flDot < 0.5f)
 		return false;
 
-	if (gpGlobals->time > m_flCheckAttackTime)
+	if (gpGlobals->time > m_checkAttackTime)
 	{
 		const Vector vecShootOrigin = pev->origin + Vector(0, 0, 55);
 		const Vector vecShootTarget =
@@ -628,7 +642,7 @@ bool CFriendlyGunman::CheckRangeAttack1(float flDot, float flDist)
 		UTIL_TraceLine(vecShootOrigin, vecShootTarget, dont_ignore_monsters, ENT(pev), &tr);
 		m_bLastAttackCheck = tr.flFraction == 1.0f ||
 			(tr.pHit != nullptr && CBaseEntity::Instance(tr.pHit) == m_hEnemy);
-		m_flCheckAttackTime = gpGlobals->time + 1.5f;
+		m_checkAttackTime = gpGlobals->time + 1.5f;
 	}
 
 	return m_bLastAttackCheck;
@@ -660,32 +674,30 @@ Schedule_t* CFriendlyGunman::GetSchedule()
 			return GetScheduleOfType(SCHED_TAKE_COVER_FROM_BEST_SOUND);
 	}
 
-	if (HasConditions(bits_COND_ENEMY_DEAD) && FOkToSpeak() && !FStringNull(m_iszKill))
-		PlaySentence(STRING(m_iszKill), 4.0f, VOL_NORM, ATTN_NORM);
+	if (HasConditions(bits_COND_ENEMY_DEAD) && FOkToSpeak() && !FStringNull(m_iszTLK_KILL))
+		PlaySentence(m_szGrp[TLK_KILL], 4.0f, VOL_NORM, ATTN_NORM);
 
+	// Retail 0x100af3b0 (disassembly):
+	// - state 2 (COMBAT, handler 0x100af431): ENEMY_DEAD -> base; else
+	//   NEW_ENEMY+LIGHT_DAMAGE -> SMALL_FLINCH; else HEAVY_DAMAGE ->
+	//   TAKE_COVER_FROM_ENEMY; otherwise base.
+	// - states 1 (IDLE) and 3 (ALERT) share handler 0x100af475: LIGHT or
+	//   HEAVY damage -> SMALL_FLINCH; then enemy/follow/client-push/smell.
+	// The earlier port treated ALERT as COMBAT's new-enemy branch; corrected
+	// from the two state handlers in the binary.
 	switch (m_MonsterState)
 	{
 	case MONSTERSTATE_COMBAT:
 		if (HasConditions(bits_COND_ENEMY_DEAD))
 			return CBaseMonster::GetSchedule();
+		if (HasAllConditions(bits_COND_NEW_ENEMY | bits_COND_LIGHT_DAMAGE))
+			return GetScheduleOfType(SCHED_SMALL_FLINCH);
 		if (HasConditions(bits_COND_HEAVY_DAMAGE))
 			return GetScheduleOfType(SCHED_TAKE_COVER_FROM_ENEMY);
 		break;
 
-	case MONSTERSTATE_ALERT:
-		// Retail 0x100af3b0 only flinches while alert when a new enemy and
-		// light damage arrive together. Follow handling remains an idle-only
-		// path, so alert state falls through to CTalkMonster otherwise.
-		if (!HasConditions(bits_COND_ENEMY_DEAD))
-		{
-			if (HasAllConditions(bits_COND_NEW_ENEMY | bits_COND_LIGHT_DAMAGE))
-				return GetScheduleOfType(SCHED_SMALL_FLINCH);
-			if (HasConditions(bits_COND_CLIENT_PUSH))
-				return GetScheduleOfType(SCHED_MOVE_AWAY);
-		}
-		break;
-
 	case MONSTERSTATE_IDLE:
+	case MONSTERSTATE_ALERT:
 		if (HasConditions(bits_COND_LIGHT_DAMAGE | bits_COND_HEAVY_DAMAGE))
 			return GetScheduleOfType(SCHED_SMALL_FLINCH);
 
@@ -717,12 +729,39 @@ void CFriendlyGunman::Shoot()
 		return;
 
 	Vector vecShootOrigin = GetGunPosition();
+	// Retail 0x100ae030 calls the shared FUN_1002d200 aim helper instead of
+	// base ShootAtEnemy. Its else branch equals ShootAtEnemy (BodyTarget offset
+	// + m_vecEnemyLKP - origin); its extra branch triggers when the enemy is
+	// the player and CBasePlayer::m_pVehicle (+0x270) is set: BodyTarget plus
+	// random jitter [-32,32]/[-32,32]/[0,64], normalized.
 	Vector vecShootDir = ShootAtEnemy(vecShootOrigin);
-	// Retail 0x100ae030 plays the registered NPC-shotgun event reliably
-	// before applying the server-side pellets. Without this, clients never
-	// receive monstershotgun.sc's muzzle/shell effect.
+	if (m_hEnemy->IsPlayer())
+	{
+		CBaseEntity* pEnemyEnt = m_hEnemy;
+		CBasePlayer* pPlayer = static_cast<CBasePlayer*>(pEnemyEnt);
+		if (pPlayer->m_pVehicle != nullptr)
+		{
+			vecShootDir = pEnemyEnt->BodyTarget(vecShootOrigin) - vecShootOrigin;
+			vecShootDir.x += RANDOM_LONG(-32, 32);
+			vecShootDir.y += RANDOM_LONG(-32, 32);
+			vecShootDir.z += RANDOM_LONG(0, 64);
+			vecShootDir = vecShootDir.Normalize();
+		}
+	}
+	// Retail calls UTIL_MakeVectors(pev->angles) at 0x100ae098 before the event
+	// and FireBullets. FireBullets applies spread on gpGlobals->v_right/v_up,
+	// so omitting this used stale basis vectors from the previous AI tick.
+	UTIL_MakeVectors(pev->angles);
+	// Retail 0x100ae030 calls pfnGetAttachment(edict, 0, &origin, NULL) and
+	// passes that attachment-0 origin as the event origin, while the event
+	// "angles" argument is the normalized shoot direction vecShootDir
+	// (Ghidra 0x100ae030: origin=auStack_28, angles=&fStack_40; stack map
+	// 0x100ae0dc/0x100ae103/0x100ae10d). It plays the registered NPC-shotgun
+	// event reliably before applying the server-side pellets.
+	Vector vecMuzzleOrigin, vecMuzzleAngles;
+	GetAttachment(0, vecMuzzleOrigin, vecMuzzleAngles);
 	PLAYBACK_EVENT_FULL(FEV_RELIABLE, edict(), m_usShotEvent, 0.0f,
-		pev->origin, pev->angles, 0.0f, 0.0f, 0, 0, 0, 0);
+		vecMuzzleOrigin, vecShootDir, 0.0f, 0.0f, 0, 0, 0, 0);
 	// Retail FUN_100ae030: 3 pellets, 0.13053-radian spread and 4096 range.
 	FireBullets(3, vecShootOrigin, vecShootDir, Vector(0.13053f, 0.13053f, 0), 4096,
 		BULLET_PLAYER_BUCKSHOT, 0, gSkillData.gunmanBuckshotDamage);

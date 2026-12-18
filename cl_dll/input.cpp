@@ -477,11 +477,13 @@ void IN_CustomDown()
 	// "custupdate"-Serverbefehl zurueck.
 	//
 	// Retail FUN_10024330 schickt "custupdate" als eigenes Serverkommando und
-	// oeffnet erst danach Slot 9 (Reihenfolge im Decompilat belegt). Der
-	// Server-Handler CBasePlayer::PlayerCustomization ist fuer Typ 0-2 ein
-	// dokumentierter No-op, aber der Befehl gehoert zum Retail-Pfad und wird
-	// bei gesetztem Typ 3 wirksam (dlls/player.cpp:4982).
-	ServerCmd("custupdate");
+	// oeffnet erst danach Slot 9 (Reihenfolge im Decompilat belegt) - aber nur
+	// wenn `(*DAT_1008a470)() < 2`. Aufloesung ueber die gEngfuncs-Tabelle
+	// (cl_enginefunc_t, 4-Byte-Funktionszeiger): pfnSPR_Set liegt bei
+	// 0x1008a3f0 (Index 4), 0x1008a470 = +0x80 = Index 36 = GetMaxClients.
+	// Der Befehl geht damit nur im Einzelspieler (1 Client) raus.
+	if (gEngfuncs.GetMaxClients() < 2)
+		ServerCmd("custupdate");
 	gHUD.m_Ammo.OpenCustomSelection();
 }
 void IN_CustomUp() { KeyUp(&in_custom); }

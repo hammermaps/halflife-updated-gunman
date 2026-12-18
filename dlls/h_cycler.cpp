@@ -80,6 +80,10 @@ class CGunmanCycler : public CGenericCycler
 public:
 	bool KeyValue(KeyValueData* pkvd) override;
 	void Spawn() override;
+	int BloodColor() override { return DONT_BLEED; }
+	bool Save(CSave& save) override;
+	bool Restore(CRestore& restore) override;
+	static TYPEDESCRIPTION m_SaveData[];
 
 private:
 	int m_iSubmodel1 = 1;
@@ -87,6 +91,18 @@ private:
 	int m_iSubmodel3 = 1;
 };
 LINK_ENTITY_TO_CLASS(gunman_cycler, CGunmanCycler);
+
+// Retail CGunmanCycler::Save/Restore @ 0x10022770/0x100227a0 save the three
+// submodel fields on top of CCycler's m_animate base save. Class literal
+// "CGunmanCycler", descriptor 0x1011aab0 (3 x FIELD_INTEGER at +0x274..0x27c).
+TYPEDESCRIPTION CGunmanCycler::m_SaveData[] =
+	{
+		DEFINE_FIELD(CGunmanCycler, m_iSubmodel1, FIELD_INTEGER),
+		DEFINE_FIELD(CGunmanCycler, m_iSubmodel2, FIELD_INTEGER),
+		DEFINE_FIELD(CGunmanCycler, m_iSubmodel3, FIELD_INTEGER),
+};
+
+IMPLEMENT_SAVERESTORE(CGunmanCycler, CGenericCycler);
 
 bool CGunmanCycler::KeyValue(KeyValueData* pkvd)
 {

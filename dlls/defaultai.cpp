@@ -804,6 +804,69 @@ Schedule_t slFaceScript[] =
 			"FaceScript"},
 };
 
+// Gunman m_fMoveTo 6/7/8: same scheme as stock script schedules, but
+// TASK_FACE_SCRIPT is replaced by TASK_FACE_SCRIPT_PLAYER (retail StartTask
+// task 0x5e): schedules @ 0x10115b98/0x10115bf0/0x10115c30.
+Task_t tlScriptedWalkPlayer[] =
+	{
+		{TASK_WALK_TO_TARGET, (float)TARGET_MOVE_SCRIPTED},
+		{TASK_WAIT_FOR_MOVEMENT, (float)0},
+		{TASK_PLANT_ON_SCRIPT, (float)0},
+		{TASK_FACE_SCRIPT_PLAYER, (float)0},
+		{TASK_FACE_IDEAL, (float)0},
+		{TASK_ENABLE_SCRIPT, (float)0},
+		{TASK_WAIT_FOR_SCRIPT, (float)0},
+		{TASK_PLAY_SCRIPT, (float)0},
+	};
+
+Schedule_t slWalkToScriptPlayer[] =
+	{
+		{tlScriptedWalkPlayer,
+			ARRAYSIZE(tlScriptedWalkPlayer),
+			SCRIPT_BREAK_CONDITIONS,
+			0,
+			"WalkToScript"},
+	};
+
+Task_t tlScriptedRunPlayer[] =
+	{
+		{TASK_RUN_TO_TARGET, (float)TARGET_MOVE_SCRIPTED},
+		{TASK_WAIT_FOR_MOVEMENT, (float)0},
+		{TASK_PLANT_ON_SCRIPT, (float)0},
+		{TASK_FACE_SCRIPT_PLAYER, (float)0},
+		{TASK_FACE_IDEAL, (float)0},
+		{TASK_ENABLE_SCRIPT, (float)0},
+		{TASK_WAIT_FOR_SCRIPT, (float)0},
+		{TASK_PLAY_SCRIPT, (float)0},
+	};
+
+Schedule_t slRunToScriptPlayer[] =
+	{
+		{tlScriptedRunPlayer,
+			ARRAYSIZE(tlScriptedRunPlayer),
+			SCRIPT_BREAK_CONDITIONS,
+			0,
+			"RunToScript"},
+	};
+
+Task_t tlScriptedFacePlayer[] =
+	{
+		{TASK_STOP_MOVING, 0},
+		{TASK_FACE_SCRIPT_PLAYER, (float)0},
+		{TASK_FACE_IDEAL, (float)0},
+		{TASK_WAIT_FOR_SCRIPT, (float)0},
+		{TASK_PLAY_SCRIPT, (float)0},
+	};
+
+Schedule_t slFaceScriptPlayer[] =
+	{
+		{tlScriptedFacePlayer,
+			ARRAYSIZE(tlScriptedFacePlayer),
+			SCRIPT_BREAK_CONDITIONS,
+			0,
+			"FaceScript"},
+	};
+
 //=========================================================
 // Cower - this is what is usually done when attempts
 // to escape danger fail.
@@ -992,19 +1055,11 @@ Schedule_t* CBaseMonster::GetScheduleOfType(int Type)
 		case 4:
 			return slWaitScript;
 		case 6:
-			// Gunman's scripted_sequence extension "walk and face player".
-			// The stock SDK switch has no case for 6, causing a NULL schedule
-			// and a ChangeSchedule crash during the City2A briefing sequence.
-			// Preserve the matching stock walk-to-script motion. Player-facing
-			// remains a separate Gunman cinematic-controller implementation.
-			return slWalkToScript;
+			return slWalkToScriptPlayer;
 		case 7:
-			// Preserve the matching stock run-to-script motion. Player-facing
-			// remains a separate Gunman cinematic-controller implementation.
-			return slRunToScript;
+			return slRunToScriptPlayer;
 		case 8:
-			// Gunman extension "turn and face player".
-			return slFaceScript;
+			return slFaceScriptPlayer;
 		case 1:
 			return slWalkToScript;
 		case 2:

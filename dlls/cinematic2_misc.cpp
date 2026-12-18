@@ -27,6 +27,8 @@
 #include "explode.h"
 #include "soundent.h"
 #include "talkmonster.h"
+#include "player.h"
+#include "decals.h"
 #include <cmath>
 
 class CTargSpeaker : public CBaseEntity
@@ -354,6 +356,14 @@ private:
 	float m_flLightPhase = 0; // DLight-Pulsphase (Retail +0x130)
 	float m_flLockYaw = 0;	  // Koerper-Yaw beim Beam-Start (waehrend des Angriffs gesperrt)
 	float m_flLockPitch = 0;  // Koerper-Pitch beim Beam-Start
+	// Zielwechsel-Glaettung des Strahls (Nutzerkorrektur 2026-12-15): der
+	// Laser dreht mit begrenzter Winkelgeschwindigkeit auf die neue Richtung
+	// ein, statt bei einem neuen Ziel in einem Tick zu springen.
+	float m_flBeamAimYaw = 0.0f;
+	float m_flBeamAimPitch = 0.0f;
+	float m_flBeamAimTime = 0.0f;
+	bool m_bBeamAimValid = false;
+	float m_flNextWallDecal = 0.0f; // Drossel fuer Wand-Decals am Strahlende
 	bool m_bHeadTurnEngaged = false; // Retail +0x2e4; per-tick target-cone flag.
 	float m_flMeleeAttackSpeedSeed = 0; // Retail +0x2d8; random 0..1 scale for ACT_MELEE_ATTACK1.
 };
@@ -814,6 +824,8 @@ void CRustbot::BeamOn()
 	// Koerperhaltung beim Angriff einfrieren.
 	m_flLockYaw = pev->angles.y;
 	m_flLockPitch = pev->angles.x;
+	m_bBeamAimValid = false; // Strahl startet auf der aktuellen Zielrichtung
+	m_flNextWallDecal = 0.0f; // erster Wandtreffer bekommt sofort ein Decal
 
 	// Diagnose (gm_info): Strahlstart gegen Modell-Attachment 0 vergleichen.
 	if (CVAR_GET_FLOAT("gm_info") > 0.0f)
@@ -930,7 +942,7 @@ void CRustbot::BeamThink()
 		return;
 	}
 
-	CBaseMonster* pEnemy = m_hEnemy->MyMonsterPointer();
+	CBaseEntity* pEnemy = m_hEnemy;
 	if (!pEnemy)
 	{
 		BeamOff();
@@ -944,10 +956,18 @@ void CRustbot::BeamThink()
 	Vector vecHeading = gpGlobals->v_forward.Normalize();
 
 	Vector vecDirection;
-	if (pEnemy->IsAlive() && pEnemy->m_hTargetEnt)
+	// Retail FUN_100b8400 uses FUN_1002d200: enemy->IsPlayer() (slot +0x9c) and
+	// then the +0x270 EHANDLE (CBasePlayer::m_pVehicle, not m_hTargetEnt). Only
+	// a player in a vehicle takes the jitter branch; all monsters use LKP.
+	bool bEnemyPlayerInVehicle = false;
+	if (m_hEnemy->IsPlayer())
 	{
-		// Retail FUN_100b8400 uses FUN_1002d200 from attachment 0 and applies
-		// bounded jitter only for a live target that has its own target handle.
+		CBaseEntity* pEnemyEnt = m_hEnemy;
+		CBasePlayer* pPlayer = static_cast<CBasePlayer*>(pEnemyEnt);
+		bEnemyPlayerInVehicle = pPlayer->m_pVehicle != nullptr;
+	}
+	if (bEnemyPlayerInVehicle)
+	{
 		vecDirection = pEnemy->BodyTarget(vecSrc) - vecSrc;
 		vecDirection.x += RANDOM_LONG(-32, 32);
 		vecDirection.y += RANDOM_LONG(-32, 32);
@@ -956,8 +976,6 @@ void CRustbot::BeamThink()
 	}
 	else
 	{
-		// Otherwise Retail aims from the enemy's BodyTarget offset and the
-		// Rustbot's last-known enemy position.
 		const Vector vecBodyOffset = pEnemy->BodyTarget(vecSrc) - pEnemy->pev->origin;
 		vecDirection = (m_vecEnemyLKP + vecBodyOffset - vecSrc).Normalize();
 	}
@@ -966,10 +984,97 @@ void CRustbot::BeamThink()
 	// FUN_1002d200's current BodyTarget/LKP direction.
 	vecHeading.z = vecDirection.z;
 	vecDirection = vecHeading;
+
+	// Zielwechsel-Glaettung (Nutzerkorrektur 2026-12-15): Ein neues Ziel
+	// (oder ein LKP-Sprung) ergab bisher in einem Tick einen vollen
+	// Richtungssprung des Strahls. Stattdessen dreht der Strahl mit max.
+	// 240 Grad/s (bezogen auf die seit dem letzten Tick verstrichene Zeit)
+	// auf die neue Richtung ein; beim Beam-Start gilt die Richtung sofort.
+	{
+		Vector vecAnglesDesired = UTIL_VecToAngles(vecDirection);
+		// VEC_TO_ANGLES liefert Pitch mit umgekehrtem Vorzeichen als
+		// UTIL_MakeVectors/AngleVectors (Blick nach oben = positiv) und
+		// zusaetzlich Werte nahe -360 statt 0; deshalb umdrehen und in
+		// (-180,180] normalisieren (wie client.cpp).
+		vecAnglesDesired.x = -vecAnglesDesired.x;
+		while (vecAnglesDesired.x > 180.0f)
+			vecAnglesDesired.x -= 360.0f;
+		while (vecAnglesDesired.x < -180.0f)
+			vecAnglesDesired.x += 360.0f;
+		vecAnglesDesired.y = UTIL_AngleMod(vecAnglesDesired.y);
+		const float flNow = gpGlobals->time;
+
+		if (!m_bBeamAimValid)
+		{
+			m_flBeamAimYaw = vecAnglesDesired.y;
+			m_flBeamAimPitch = vecAnglesDesired.x;
+			m_flBeamAimTime = flNow;
+			m_bBeamAimValid = true;
+		}
+		else
+		{
+			float flDt = flNow - m_flBeamAimTime;
+			if (flDt < 0.0f)
+				flDt = 0.0f;
+			else if (flDt > 0.25f)
+				flDt = 0.25f;
+			m_flBeamAimTime = flNow;
+
+			const float flMaxStep = 240.0f * flDt;
+			float flYawDelta = UTIL_AngleDiff(vecAnglesDesired.y, m_flBeamAimYaw);
+			float flPitchDelta = vecAnglesDesired.x - m_flBeamAimPitch;
+			const bool bClamped = (fabsf(flYawDelta) > flMaxStep) || (fabsf(flPitchDelta) > flMaxStep);
+
+			if (flYawDelta > flMaxStep)
+				flYawDelta = flMaxStep;
+			else if (flYawDelta < -flMaxStep)
+				flYawDelta = -flMaxStep;
+
+			if (flPitchDelta > flMaxStep)
+				flPitchDelta = flMaxStep;
+			else if (flPitchDelta < -flMaxStep)
+				flPitchDelta = -flMaxStep;
+
+			m_flBeamAimYaw = UTIL_AngleMod(m_flBeamAimYaw + flYawDelta);
+			m_flBeamAimPitch += flPitchDelta;
+			if (m_flBeamAimPitch > 89.0f)
+				m_flBeamAimPitch = 89.0f;
+			else if (m_flBeamAimPitch < -89.0f)
+				m_flBeamAimPitch = -89.0f;
+
+			if (bClamped && CVAR_GET_FLOAT("gm_info") > 0.0f)
+				ALERT(at_console, "[srv] rustbot beam aim: yaw %.1f->%.1f (ziel %.1f) pitch %.1f->%.1f (ziel %.1f) dt=%.2f\n",
+					m_flBeamAimYaw - flYawDelta, m_flBeamAimYaw, vecAnglesDesired.y,
+					m_flBeamAimPitch - flPitchDelta, m_flBeamAimPitch, vecAnglesDesired.x, flDt);
+		}
+
+		UTIL_MakeVectors(Vector(m_flBeamAimPitch, m_flBeamAimYaw, 0.0f));
+		vecDirection = gpGlobals->v_forward;
+	}
+
 	Vector vecEnd = vecSrc + vecDirection * 2048.0f;
 
 	TraceResult tr;
 	UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, ENT(pev), &tr);
+
+	// Wandtreffer: Branddecal am Strahlende (Nutzerwunsch 2026-12-15; im
+	// Retail-Code von FUN_100b8400 nicht nachgewiesen). UTIL_DecalTrace
+	// ueberspringt Nicht-BSP-Treffer selbst; 0.15 s Drossel verhindert, dass
+	// der stehende Strahl das Decal-Limit flutet.
+	if (tr.flFraction < 1.0f && gpGlobals->time >= m_flNextWallDecal)
+	{
+		m_flNextWallDecal = gpGlobals->time + 0.15f;
+		if (tr.pHit == nullptr || tr.pHit == INDEXENT(0) ||
+			(CBaseEntity::Instance(tr.pHit) && CBaseEntity::Instance(tr.pHit)->IsBSPModel()))
+		{
+			if (CVAR_GET_FLOAT("gm_info") > 1.0f)
+				ALERT(at_console, "[srv] rustbot beam hit: x=%.0f y=%.0f z=%.0f ent=%s nrm=%.1f,%.1f,%.1f\n",
+					tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z,
+					tr.pHit ? STRING(tr.pHit->v.classname) : "-",
+					tr.vecPlaneNormal.x, tr.vecPlaneNormal.y, tr.vecPlaneNormal.z);
+			UTIL_DecalTrace(&tr, DECAL_SCORCH1 + RANDOM_LONG(0, 1));
+		}
+	}
 	// Reassert this on every tick: CBeam::DoSparks emits at both endpoints
 	// whenever these flags are nonzero, and this Rustbot beam never needs them.
 	m_pBeam->pev->spawnflags = 0;
@@ -999,9 +1104,11 @@ void CRustbot::BeamThink()
 
 	// Dynamisches Licht am Strahlaustritt (Retail FUN_10015400, Intensitaet
 	// 0.75). Kurzlebig, damit es dem Strahl folgt statt nachzuglühen.
-	// Retail (FUN_100b87d0/0x100b8400): Licht mit Farbe 255/255/255 und
-	// Radius 200; Feld +0x130 wird pro Tick um 8*delta erhoeht und bei
-	// Erreichen der Lebensdauer zurueckgesetzt — daher der pulsierende Ring.
+	// Retail (FUN_100b87d0/0x100b8400): Farbe 255/255/255, Radius 200; Feld
+	// +0x130 wird pro Tick um 8*delta erhoeht und bei Erreichen der
+	// Lebensdauer zurueckgesetzt — daher der pulsierende Ring.
+	// Nutzerkorrektur 2026-12-15: Licht am Ziel blaeulich wie Strahl und
+	// Augen-Sprite (80/120/255 statt weiss).
 	m_flLightPhase += gpGlobals->frametime * 8.0f;
 	if (m_flLightPhase > 1.0f)
 		m_flLightPhase -= 1.0f;
@@ -1013,8 +1120,8 @@ void CRustbot::BeamThink()
 	WRITE_COORD(tr.vecEndPos.y);
 	WRITE_COORD(tr.vecEndPos.z);
 	WRITE_BYTE(iLightRadius / 10);
-	WRITE_BYTE(255);
-	WRITE_BYTE(255);
+	WRITE_BYTE(80);
+	WRITE_BYTE(120);
 	WRITE_BYTE(255);
 	WRITE_BYTE(2);				  // Lebensdauer * 10 = 0.2 s
 	WRITE_BYTE(0);				  // decay

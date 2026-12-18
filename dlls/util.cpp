@@ -1324,7 +1324,10 @@ void UTIL_DecalTrace(TraceResult* pTrace, int decalNumber)
 	else
 		entityIndex = 0;
 
-	// Diagnose (nur -dev): zeigt, ob und womit ein Decal rausgeht.
+	// Diagnose: bewusst immer in der Serverkonsole/Log (Entscheidung
+	// 2026-12-15, findings/client/diagnose_reste_2026_12_15.md) - Decal-
+	// Nachweise in Laeufen ohne gm_info haengen daran; ALERT(at_console)
+	// erscheint nicht im HUD.
 	ALERT(at_console, "[decal] n=%d idx=%d frac=%.3f ent=%d\n",
 		decalNumber, index, pTrace->flFraction, (int)entityIndex);
 

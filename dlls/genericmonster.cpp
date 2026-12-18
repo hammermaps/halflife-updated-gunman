@@ -24,6 +24,8 @@
 
 // For holograms, make them not solid so the player can walk through them
 #define SF_GENERICMONSTER_NOTSOLID 4
+// Retail FGD: 32 = "Point entity" (extra Gunman bounding-box/movetype branch).
+#define SF_GENERICMONSTER_POINTENTITY 32
 
 //=========================================================
 // Monster's Anim Events Go Here
@@ -37,6 +39,7 @@ public:
 	void SetYawSpeed() override;
 	int Classify() override;
 	void HandleAnimEvent(MonsterEvent_t* pEvent) override;
+	bool CanPlaySentence(bool fDisregardState) override { return true; }
 	int ISoundMask() override;
 	void SetActivity(Activity NewActivity) override;
 };
@@ -205,10 +208,25 @@ void CGenericMonster::Spawn()
 
 	MonsterInit();
 
+	// Retail Spawn @ 0x1001f171: after MonsterInit, takedamage is reset from
+	// MonsterInit's DAMAGE_AIM to DAMAGE_YES; both NotSolid variants clear it.
+	pev->takedamage = DAMAGE_YES;
+
 	if ((pev->spawnflags & SF_GENERICMONSTER_NOTSOLID) != 0)
 	{
 		pev->solid = SOLID_NOT;
 		pev->takedamage = DAMAGE_NO;
+	}
+
+	if ((pev->spawnflags & SF_GENERICMONSTER_POINTENTITY) != 0)
+	{
+		// Retail @ 0x1001f19b: point-entity flag 0x20 additionally switches to
+		// MOVETYPE_FLY, removes the bbox and re-links via UTIL_SetOrigin.
+		pev->solid = SOLID_NOT;
+		pev->takedamage = DAMAGE_NO;
+		pev->movetype = MOVETYPE_FLY;
+		UTIL_SetSize(pev, g_vecZero, g_vecZero);
+		UTIL_SetOrigin(pev, pev->origin);
 	}
 }
 

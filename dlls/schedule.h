@@ -171,6 +171,15 @@ typedef enum
 	TASK_REMEMBER,
 	TASK_FORGET,
 	TASK_WAIT_FOR_MOVEMENT, // wait until MovementIsComplete()
+
+	// Gunman CBaseMonster extensions (retail IDs 90..95; LAST_COMMON_TASK=96).
+	TASK_GUNMAN_HOP,		 // StartTask: m_IdealActivity = ACT_HOP
+	TASK_GUNMAN_FLY,		 // StartTask: m_IdealActivity = ACT_FLY
+	TASK_GUNMAN_LAND,		 // StartTask: m_IdealActivity = ACT_LAND
+	TASK_GUNMAN_FLINCH,	 // StartTask: ACT_BIG_FLINCH if present, else ACT_SMALL_FLINCH
+	TASK_FACE_SCRIPT_PLAYER, // StartTask @ 0x1004b030 case 0x5e: ideal_yaw toward classname "player"
+	TASK_GUNMAN_IDLE_ACTIVITY, // StartTask/retail 0x5f: ACT_IDLE + TaskComplete unless TASK_FAILED
+
 	LAST_COMMON_TASK,		// LEAVE THIS AT THE BOTTOM!! (sjb)
 } SHARED_TASKS;
 

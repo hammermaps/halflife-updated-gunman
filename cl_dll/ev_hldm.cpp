@@ -2881,8 +2881,12 @@ void EV_SniperShot(event_args_t* args)
 // Zufallssprites fehlen noch.
 void EV_SphereExplode(event_args_t* args)
 {
-	gEngfuncs.Con_DPrintf("[ev] EV_SphereExplode\n");
-	EV_AddClusterEffect(Vector(args->origin), 4, 150.0f);
+	gEngfuncs.Con_DPrintf("[ev] EV_SphereExplode maxradius=%.1f radiusstep=%.2f trans=%d transstep=%d tracers=%d implosion=%d\n",
+		args->fparam1, args->fparam2, args->iparam1, args->iparam2, args->bparam1, args->bparam2);
+	// Retail 0x1000a170 passes fparam1 (maxradius) into effect list entry
+	// 0x10002810; the simplified cluster renderer takes it as maxRadius.
+	const float flMaxRadius = args->fparam1 > 0.0f ? args->fparam1 : 150.0f;
+	EV_AddClusterEffect(Vector(args->origin), 4, flMaxRadius);
 }
 
 // Retail 0x100097f0: berechnet nur Winkel und ruft danach

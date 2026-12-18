@@ -1469,6 +1469,18 @@ void ClientCommand(edict_t* pEntity)
 			pTank->pev->origin.x, pTank->pev->origin.y, pTank->pev->origin.z,
 			vecSpot.x, vecSpot.y, vecSpot.z));
 	}
+	else if (FStrEq(pcmd, "dbg_tankdismount"))
+	{
+		extern void DbgTankDismount(CBaseEntity* pTank);
+		CBaseEntity* pTank = UTIL_FindEntityByClassname(NULL, "vehicle_tank");
+		if (!pTank)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "dbg_tankdismount: kein vehicle_tank auf dieser Map\n");
+			return;
+		}
+		DbgTankDismount(pTank);
+		ClientPrint(pev, HUD_PRINTCONSOLE, "dbg_tankdismount: Dismount aufgerufen\n");
+	}
 	else if (FStrEq(pcmd, "dbg_sniper"))
 	{
 		// Testhilfe: spielt events/snipershot.sc vom Spieler aus ab, damit die

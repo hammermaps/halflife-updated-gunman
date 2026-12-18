@@ -97,16 +97,33 @@ void CDmlCustomizeLauncher::Spawn()
 
 bool CDmlCustomizeLauncher::GetItemInfo(ItemInfo* p)
 {
+	// Beim Precachen laeuft Spawn noch nicht, m_iId ist dann 0 - Retail
+	// leitet die ID hier direkt aus dem Classname ab (0x10084cd0 setzt
+	// ItemInfo[8] = 9/10/11/12 nach Stringvergleich).
+	int iId;
+	if (FClassnameIs(pev, "cust_1DMLLaunch"))
+		iId = WEAPON_CUST_DMLLAUNCH;
+	else if (FClassnameIs(pev, "cust_2DMLFlightpath"))
+		iId = WEAPON_CUST_DMLFLIGHTPATH;
+	else if (FClassnameIs(pev, "cust_3DMLDetonate"))
+		iId = WEAPON_CUST_DMLDETONATE;
+	else
+		iId = WEAPON_CUST_DMLPAYLOAD;
+	m_iId = iId;
+
 	p->pszName = STRING(pev->classname);
 	p->pszAmmo1 = nullptr;
 	p->iMaxAmmo1 = -1;
 	p->pszAmmo2 = nullptr;
 	p->iMaxAmmo2 = -1;
 	p->iMaxClip = WEAPON_NOCLIP;
-	p->iSlot = 5; // same slot family as weapon_dml, see file header
-	p->iPosition = 3;
-	p->iId = m_iId;
-	p->iWeight = 0;
+	// Retail CDmlCustomizeLauncher::GetItemInfo (0x10084cd0): iSlot = 9 (die
+	// gemeinsame Anpassungs-Liste, nicht der Waffen-Slot 5), iPosition
+	// 15/16/17/18 fuer Launch/Flightpath/Detonate/Payload, iWeight = -100.
+	p->iSlot = 9;
+	p->iPosition = 15 + (iId - WEAPON_CUST_DMLLAUNCH);
+	p->iId = iId;
+	p->iWeight = -100;
 	return true;
 }
 
@@ -141,15 +158,25 @@ void CDmlCustomizeGrenade::Spawn()
 
 bool CDmlCustomizeGrenade::GetItemInfo(ItemInfo* p)
 {
+	// Siehe Launcher: ID beim Precachen direkt aus dem Classname.
+	int iId;
+	if (FClassnameIs(pev, "cust_1DMLGrenDetonate"))
+		iId = WEAPON_CUST_DMLGRENDETONATE;
+	else
+		iId = WEAPON_CUST_DMLGRENPAYLOAD;
+	m_iId = iId;
+
 	p->pszName = STRING(pev->classname);
 	p->pszAmmo1 = nullptr;
 	p->iMaxAmmo1 = -1;
 	p->pszAmmo2 = nullptr;
 	p->iMaxAmmo2 = -1;
 	p->iMaxClip = WEAPON_NOCLIP;
-	p->iSlot = 6; // same slot family as weapon_dmlGrenade, see file header
-	p->iPosition = 3;
-	p->iId = m_iId;
-	p->iWeight = 0;
+	// Retail CDmlCustomizeGrenade::GetItemInfo (0x10089260): iSlot = 9,
+	// iPosition 11/12 fuer GrenDetonate/GrenPayload.
+	p->iSlot = 9;
+	p->iPosition = 11 + (iId - WEAPON_CUST_DMLGRENDETONATE);
+	p->iId = iId;
+	p->iWeight = -100;
 	return true;
 }

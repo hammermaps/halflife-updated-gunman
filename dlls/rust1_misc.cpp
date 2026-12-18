@@ -120,9 +120,11 @@ LINK_ENTITY_TO_CLASS(ammo_dmlsingle, CDMLSingleAmmo);
 // Confirmed: sprite "sprites/bitboltsmall.spr", bbox
 // (-1,-1,-1)/(1,1,1), MOVETYPE_FLY, SOLID_BBOX, kRenderTransAdd,
 // renderamt=255, scale=0.5, takedamage=DAMAGE_NO. ShotTouch confirms the
-// shooter/self-owned-entity filters, damage type 0, different impact sounds
-// for living/dead damageable targets, and the {pulse decal for non-damageable
-// world hits (decal-list index 0x4e; SDK mapping DECAL_PULSE).
+// shooter/self-owned-entity filters, damage type 0, impact sound selection
+// by pOther->IsPlayer() (slot +0x9c; NOT IsAlive at +0x88): player hit plays
+// Projectile1 from the victim (vol 1.0, pitch 130), any NPC hit plays
+// Projectile2 from the projectile (vol 0.3, pitch 100); non-damageable world
+// hits use the {pulse decal (decal-list index 0x4e; SDK mapping DECAL_PULSE).
 //
 // Where the shot is launched was re-checked against the Retail event
 // handler: events 1/3 call FUN_100b6ff0 with attachment index 0, events
@@ -138,59 +140,82 @@ class CRustbitShot : public CBaseEntity
 public:
 	void Spawn() override;
 	void Precache() override;
+	bool Save(CSave& save) override;
+	bool Restore(CRestore& restore) override;
+	static TYPEDESCRIPTION m_SaveData[];
 	void EXPORT ShotTouch(CBaseEntity* pOther);
 
 private:
-	int m_iTrail = 0;
+	int m_iTrail = 0; // deliberate TE_BEAMFOLLOW trail model (retail has no trail)
+	int m_maxFrame = 0; // retail Save/Restore field "m_maxFrame" at object +0x20
 };
 LINK_ENTITY_TO_CLASS(rustbitshot, CRustbitShot);
+
+// Retail 0x100b56d0/0x100b5700: CBaseEntity::Save/Restore, then one
+// TYPEDESCRIPTION field { "m_maxFrame", FIELD_INTEGER, offset 0x20 }.
+// (TYPEDESCRIPTION table at 0x1012bcc8, classname string "CRustbitShot".)
+TYPEDESCRIPTION CRustbitShot::m_SaveData[] =
+	{
+		DEFINE_FIELD(CRustbitShot, m_maxFrame, FIELD_INTEGER),
+};
+
+IMPLEMENT_SAVERESTORE(CRustbitShot, CBaseEntity);
 
 void CRustbitShot::Spawn()
 {
 	Precache();
 
+	// Retail 0x100b5760 order: Precache, movetype, classname, SET_MODEL,
+	// SetSize, solid, rendermode, renderamt, frame=0, scale=0.5, takedamage,
+	// member = MODEL_FRAMES(bitboltsmall)-1, SetTouch(ShotTouch). There is NO
+	// Think/nextthink in retail Spawn (the launch helper explicitly zeroes
+	// m_pfnThink after Spawn); the old 3 s SUB_Remove lifetime was a port
+	// addition and is removed here to match retail.
+	pev->movetype = MOVETYPE_FLY;
 	pev->classname = MAKE_STRING("rustbitshot");
 	SET_MODEL(ENT(pev), "sprites/bitboltsmall.spr");
 	UTIL_SetSize(pev, Vector(-1, -1, -1), Vector(1, 1, 1));
 
-	pev->movetype = MOVETYPE_FLY;
 	pev->solid = SOLID_BBOX;
 	// Keep the additive blend so the sprite's indexed black background stays
 	// transparent. The brighter source palette and larger scale make the shot
 	// readable against dark floor and wall textures.
 	pev->rendermode = kRenderTransAdd;
 	pev->renderamt = 255;
-	// Additive rendering has no extra opacity above renderamt=255. The sprite
-	// palette is brightened as well, and this larger scale keeps the fast shot
-	// visible against both dark and bright map surfaces.
+	pev->frame = 0;
+	// Deliberate visual deviation: retail writes scale 0.5 (+0x144 = 0x3f000000);
+	// port uses 1.0 with a brightened sprite palette.
 	pev->scale = 1.0f;
 	pev->takedamage = DAMAGE_NO;
 
-	// The projectile's bright sprite is still easy to lose during flight.
-	// Add a short, full-bright trail so the shot reads as a moving beam.
+	// Retail stores MODEL_FRAMES(modelindex)-1 in m_maxFrame (object +0x20,
+	// via __ftol); it is also the single field in the retail Save table.
+	m_maxFrame = MODEL_FRAMES(pev->modelindex) - 1;
+
+	// Deliberate visual deviation: a short additive TE_BEAMFOLLOW trail so the
+	// fast shot stays visible; retail has neither this message nor the
+	// sprites/laserbeam.spr precache.
 	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pev->origin);
 	WRITE_BYTE(TE_BEAMFOLLOW);
 	WRITE_SHORT(entindex());
 	WRITE_SHORT(m_iTrail);
-	WRITE_BYTE(8); // 0.8 s trail keeps the fast projectile visible longer
-	WRITE_BYTE(4); // compact trail keeps the shot readable without dominating it
+	WRITE_BYTE(8);
+	WRITE_BYTE(4);
 	WRITE_BYTE(255);
 	WRITE_BYTE(56);
 	WRITE_BYTE(20);
-	WRITE_BYTE(120); // visibly translucent-looking trail while keeping its color readable
+	WRITE_BYTE(120);
 	MESSAGE_END();
 
 	SetTouch(&CRustbitShot::ShotTouch);
-
-	pev->nextthink = gpGlobals->time + 3.0;
-	SetThink(&CRustbitShot::SUB_Remove);
 }
 
 void CRustbitShot::Precache()
 {
+	// Retail 0x100b5730 precaches exactly bitboltsmall.spr, then the two
+	// projectile sounds. The laserbeam.spr precache below belongs to the
+	// deliberate TE_BEAMFOLLOW visibility trail only.
 	PrecacheModel("sprites/bitboltsmall.spr");
-	// Use a neutral white beam sprite so TE_BEAMFOLLOW's RGB tint is visible;
-	// muzzleflash3.spr has a green palette and overpowers the requested color.
 	m_iTrail = PRECACHE_MODEL("sprites/laserbeam.spr");
 	PrecacheSound("rustbit/RustBit_Projectile1.wav");
 	PrecacheSound("rustbit/RustBit_Projectile2.wav");
@@ -219,11 +244,20 @@ void CRustbitShot::ShotTouch(CBaseEntity* pOther)
 		// Retail passes the projectile as both inflictor and attacker and uses
 		// damage-type bits 0.
 		pOther->TakeDamage(pev, pev, gSkillData.rustbitShotDamage, 0);
-		if (pOther->IsAlive())
+		// Retail calls CBaseEntity slot +0x9c on pOther, which is IsPlayer()
+		// (CFriendlyGunman vtable +0x9c = 0x10001560 constant false; the
+		// IsAlive() override sits at +0x88 = 0x100017a0). Only a hit player
+		// gets Projectile1 from the victim; every NPC (alive or dead) gets
+		// Projectile2 from the projectile.
+		if (pOther->IsPlayer())
 			EMIT_SOUND_DYN(ENT(pOther->pev), CHAN_VOICE, "rustbit/RustBit_Projectile1.wav", 1.0, ATTN_NORM, 0, 130);
 		else
 			EMIT_SOUND_DYN(ENT(pev), CHAN_VOICE, "rustbit/RustBit_Projectile2.wav", 0.3, ATTN_NORM, 0, 100);
 
+		// Retail clears m_pfnTouch (object +0x14 = 0) before scheduling
+		// SUB_Remove (+0x10 = 0x10053030) for 0.1 s, preventing a second touch
+		// while the projectile is still SOLID_BBOX.
+		SetTouch(nullptr);
 		SetThink(&CBaseEntity::SUB_Remove);
 		pev->nextthink = gpGlobals->time + 0.1f;
 	}
@@ -703,7 +737,7 @@ void CRustbit::StartTask(Task_t* pTask)
 
 void CRustbit::LaunchShot(int attachment)
 {
-	CBaseMonster* pEnemy = m_hEnemy ? m_hEnemy->MyMonsterPointer() : nullptr;
+	CBaseEntity* pEnemy = m_hEnemy;
 	if (!pEnemy)
 		return;
 
@@ -712,11 +746,23 @@ void CRustbit::LaunchShot(int attachment)
 	GetAttachment(attachment, vecSource, vecAttachmentAngles);
 
 	Vector vecDirection;
-	if (pEnemy->IsAlive() && pEnemy->m_hTargetEnt)
+	// Retail FUN_1002d200 (disassembly at 0x1002d221-0x1002d23c) tests
+	// enemy->IsPlayer() (slot +0x9c) and then the enemy's +0x270 EHANDLE.
+	// Per player.h that +0x270 handle is CBasePlayer::m_pVehicle; it is NOT
+	// CBaseMonster::m_hTargetEnt. So the jitter branch applies only when the
+	// enemy is the player and the player has m_pVehicle set; every monster
+	// target (and a player without a vehicle) uses the LKP branch.
+	bool bEnemyPlayerInVehicle = false;
+	if (m_hEnemy->IsPlayer())
 	{
-		// Retail FUN_100b6ff0 calls FUN_1002d200 before applying deviation.
-		// For a live enemy with a target entity, that helper aims from the
-		// attachment at BodyTarget and adds its bounded per-axis jitter.
+		CBaseEntity* pEnemyEnt = m_hEnemy;
+		CBasePlayer* pPlayer = static_cast<CBasePlayer*>(pEnemyEnt);
+		bEnemyPlayerInVehicle = pPlayer->m_pVehicle != nullptr;
+	}
+	if (bEnemyPlayerInVehicle)
+	{
+		// Player-in-vehicle branch: aim at the enemy's BodyTarget plus bounded
+		// per-axis random jitter and normalize.
 		vecDirection = pEnemy->BodyTarget(vecSource) - vecSource;
 		vecDirection.x += RANDOM_LONG(-32, 32);
 		vecDirection.y += RANDOM_LONG(-32, 32);
@@ -725,8 +771,8 @@ void CRustbit::LaunchShot(int attachment)
 	}
 	else
 	{
-		// Without a live target-entity handle, Retail aims using the target's
-		// BodyTarget offset from its origin plus this monster's enemy LKP.
+		// All other targets (including any monster): BodyTarget offset from
+		// the enemy origin plus this monster's enemy LKP minus the shot origin.
 		const Vector vecBodyOffset = pEnemy->BodyTarget(vecSource) - pEnemy->pev->origin;
 		vecDirection = (m_vecEnemyLKP + vecBodyOffset - vecSource).Normalize();
 	}
@@ -928,11 +974,12 @@ public:
 	Schedule_t* GetSchedule() override;
 
 private:
-	float m_flLeapReady = 0; // Retail +0x2b4; set to "now" in Spawn, time + 3 after a leap
-	float m_flVoiceTime = 0; // Retail +0x2b0, roar/eat sound cooldown
-	bool m_bHungry = true;	 // Retail +0x2ac
+	float m_tNextMeleeTime = 0; // Retail +0x2b4; set to "now" in Spawn, time + 3 after a leap
+	float m_tNextSoundTime = 0; // Retail +0x2b0, roar/eat sound cooldown
+	int m_iRelaxed = 1;	 // Retail +0x2ac m_iRelaxed: 1=hungry/relaxed, 0=alert/full
 	int m_iVoicePitch = 60;	 // Retail +0x2a8; derived from the Spawn random sample.
-	float m_flStrength = 0;	 // Retail +0x2b8; run-animation range seed
+	float m_fStrength = 0;	 // Retail +0x2b8; run-animation range seed
+	float m_fStam = 0;	 // Retail +0x2bc; complement of m_fStrength
 	EHANDLE m_hFood;		 // Retail +0x270 (no writer found; stays empty)
 	void PlayVoice(int iSound);
 	void Melee(float flReach, float flDamage);
@@ -955,13 +1002,18 @@ public:
 };
 LINK_ENTITY_TO_CLASS(monster_beak, CBeak);
 
-// Four Retail Beak descriptors map to the timers, voice pitch, and Spawn seed.
-// m_iRelaxed and the type-inconsistent m_fStam descriptor remain unmapped.
+// Retail CBeak SaveData (raw 16-byte descriptors at 0x12d1b8..0x12d217):
+// m_tNextMeleeTime TIME +0x2b4, m_tNextSoundTime TIME +0x2b0,
+// m_iVoicePitch INTEGER +0x2a8, m_iRelaxed INTEGER +0x2ac,
+// m_fStrength FLOAT +0x2b8, m_fStam FLOAT +0x2bc. (The earlier claim that
+// m_fStam was FIELD_EHANDLE was a misread; the descriptor type is 0/FLOAT.)
 TYPEDESCRIPTION CBeak::m_SaveData[] = {
-	DEFINE_FIELD(CBeak, m_flLeapReady, FIELD_TIME),
-	DEFINE_FIELD(CBeak, m_flVoiceTime, FIELD_TIME),
+	DEFINE_FIELD(CBeak, m_tNextMeleeTime, FIELD_TIME),
+	DEFINE_FIELD(CBeak, m_tNextSoundTime, FIELD_TIME),
 	DEFINE_FIELD(CBeak, m_iVoicePitch, FIELD_INTEGER),
-	DEFINE_FIELD(CBeak, m_flStrength, FIELD_FLOAT),
+	DEFINE_FIELD(CBeak, m_iRelaxed, FIELD_INTEGER),
+	DEFINE_FIELD(CBeak, m_fStrength, FIELD_FLOAT),
+	DEFINE_FIELD(CBeak, m_fStam, FIELD_FLOAT),
 };
 IMPLEMENT_SAVERESTORE(CBeak, CBaseMonster);
 
@@ -973,21 +1025,27 @@ void CBeak::Spawn()
 	UTIL_SetSize(pev, Vector(-16, -16, 0), Vector(16, 16, 40));
 
 	pev->solid = SOLID_SLIDEBOX;
-	pev->health = gSkillData.beakHealth + RANDOM_FLOAT(0, gSkillData.beakHealth) * (gSkillData.percentRandomHealth * 0.01f);
-	m_flLeapReady = gpGlobals->time;
-	m_flVoiceTime = gpGlobals->time;
-	m_bHungry = true;
+	// Retail CBeak::Spawn @0x100c1af0 calls FUN_100608d0(gSkillData.beakHealth),
+	// the shared skill-health accessor: health = base + RANDOM_FLOAT(0, base) *
+	// (gSkillData.percentRandomHealth * 0.01) (disasm 0x100608d0: loads
+	// percentRandomHealth, multiplies by 0.01, calls RANDOM_FLOAT(0, base),
+	// multiplies and adds base). The earlier "direct health, no random" note
+	// missed this helper call.
+	pev->health = gSkillData.beakHealth +
+		RANDOM_FLOAT(0, gSkillData.beakHealth) * (gSkillData.percentRandomHealth * 0.01f);
+	m_tNextMeleeTime = gpGlobals->time;
+	m_tNextSoundTime = gpGlobals->time;
+	m_iRelaxed = 1;
 	// Retail samples +0x2b8 with RANDOM_FLOAT(0, 1); Slot 62 uses its
 	// complement at +0x2bc to scale the run animation's distance range.
 	// Retail also derives voice pitch from this same sample: 60 - int(seed * -15).
-	m_flStrength = RANDOM_FLOAT(0.0f, 1.0f);
-	m_iVoicePitch = 60 - static_cast<int>(m_flStrength * -15.0f);
-	pev->view_ofs = Vector(0, 0, 40);
-
-	m_afCapability |= bits_CAP_MELEE_ATTACK1;
-
+	m_fStrength = RANDOM_FLOAT(0.0f, 1.0f);
+	m_fStam = 1.0f - m_fStrength;
+	m_iVoicePitch = 60 - static_cast<int>(m_fStrength * -15.0f);
 	MonsterInit();
-	// Retail CBeak::Spawn @ 0x100c1af0 restores this after MonsterInit().
+	// Retail CBeak::Spawn @0x100c1af0 sets view_ofs (0,0,40) only after
+	// MonsterInit(); SetEyePosition() still logs "monster_beak has no
+	// view_ofs!" because beak.mdl stores a zero $eyeposition (harmless).
 	pev->view_ofs = Vector(0, 0, 40);
 }
 
@@ -1003,7 +1061,7 @@ void CBeak::RunAI()
 	// framerate while inside the randomized 400..800 unit range.
 	const Vector vecTarget = m_hEnemy->BodyTarget(pev->origin);
 	const float flDistance = (vecTarget - pev->origin).Length2D();
-	const int iRange = static_cast<int>((1.0f - m_flStrength) * 400.0f + 400.0f);
+	const int iRange = static_cast<int>(m_fStam * 400.0f + 400.0f);
 	if (flDistance < iRange && iRange > 0)
 		pev->framerate = (iRange - flDistance) / iRange + 1.0f;
 }
@@ -1048,7 +1106,7 @@ bool CBeak::CheckMeleeAttack1(float flDot, float flDist)
 
 bool CBeak::CheckMeleeAttack2(float flDot, float flDist)
 {
-	return m_flLeapReady <= gpGlobals->time && flDist <= 240 && m_hEnemy != nullptr;
+	return m_tNextMeleeTime <= gpGlobals->time && flDist <= 240 && m_hEnemy != nullptr;
 }
 
 void CBeak::Melee(float flReach, float flDamage)
@@ -1067,17 +1125,20 @@ void CBeak::Melee(float flReach, float flDamage)
 		// using the vector between the attacker/victim BodyTarget points.
 		if (CBaseMonster* pVictimMonster = pHurt->MyMonsterPointer())
 		{
+			// Retail FUN_100c09c0 uses a separate UTIL_TraceLine between the
+			// two BodyTarget points (FUN_1005f470) for the TraceBleed trace,
+			// not the CheckTraceHullAttack trace result.
 			const Vector vecSource = BodyTarget(pev->origin);
 			const Vector vecTarget = pHurt->BodyTarget(pHurt->pev->origin);
 			const Vector vecAttackDir = (vecTarget - vecSource).Normalize();
-			pVictimMonster->TraceBleed(flDamage, vecAttackDir, &trace, DMG_SLASH);
-		}
+			TraceResult bleedTrace;
+			UTIL_TraceLine(vecSource, vecTarget, dont_ignore_monsters, ENT(pev), &bleedTrace);
+			pVictimMonster->TraceBleed(flDamage, vecAttackDir, &bleedTrace, DMG_SLASH);
 
-		// Retail's attacker-vtable +0x224 callback plays the impact vocalization
-		// on players/monsters on two of three random outcomes.
-		if ((pHurt->pev->flags & (FL_CLIENT | FL_MONSTER)) != 0 && RANDOM_LONG(0, 2) < 2)
-		{
-			EMIT_SOUND_DYN(ENT(pHurt->pev), CHAN_VOICE, "lg_scorp/lg_scorp_attackb.wav", 0.25f, 2.0f, 0, 60);
+			// Callback +0x224 sits inside the MyMonsterPointer branch and plays
+			// the impact vocalization on 2 of 3 random outcomes.
+			if ((pVictimMonster->pev->flags & (FL_CLIENT | FL_MONSTER)) != 0 && RANDOM_LONG(0, 2) < 2)
+				EMIT_SOUND_DYN(ENT(pVictimMonster->pev), CHAN_VOICE, "lg_scorp/lg_scorp_attackb.wav", 0.25f, 2.0f, 0, 60);
 		}
 	}
 }
@@ -1098,9 +1159,8 @@ void CBeak::HandleAnimEvent(MonsterEvent_t* pEvent)
 	case 9:
 		SetTouch(&CBeak::LeapTouch);
 		Melee(60, gSkillData.beakScrapeDamage);
-		// Simplification: retail sets this timer (time + 3) when the leap task starts
-		// (@0x100c0d70, task 100), whose velocity code is not ported.
-		m_flLeapReady = gpGlobals->time + 3.0f;
+		// Retail FUN_100c09c0 only arms LeapTouch here; m_tNextMeleeTime (+0x2b4)
+		// is written solely by TASK_BEAK_JUMP (StartTask @0x100c0d70).
 		break;
 	default:
 		CBaseMonster::HandleAnimEvent(pEvent);
@@ -1116,6 +1176,25 @@ void CBeak::LeapTouch(CBaseEntity* pOther)
 		return;
 
 	pOther->TakeDamage(pev, pev, gSkillData.beakScrapeDamage, DMG_SLASH);
+
+	// Retail LeapTouch @0x100c0860 continues after TakeDamage exactly like
+	// the Melee handler: for monster/player victims it computes the
+	// attacker->victim BodyTarget direction, runs a sight trace and calls
+	// victim TraceBleed (vtable slot 0x3c), then invokes the CBeak
+	// attacker callback (+0x224) when the victim has FL_CLIENT|FL_MONSTER.
+	if (CBaseMonster* pVictimMonster = pOther->MyMonsterPointer())
+	{
+		const Vector vecSource = BodyTarget(pev->origin);
+		const Vector vecTarget = pOther->BodyTarget(pOther->pev->origin);
+		const Vector vecAttackDir = (vecTarget - vecSource).Normalize();
+		TraceResult trace;
+		UTIL_TraceLine(vecSource, vecTarget, dont_ignore_monsters, ENT(pev), &trace);
+		pVictimMonster->TraceBleed(gSkillData.beakScrapeDamage, vecAttackDir, &trace, DMG_SLASH);
+		// Callback +0x224 is only reached inside the MyMonsterPointer branch.
+		if ((pOther->pev->flags & (FL_CLIENT | FL_MONSTER)) != 0 && RANDOM_LONG(0, 2) < 2)
+			EMIT_SOUND_DYN(ENT(pOther->pev), CHAN_VOICE, "lg_scorp/lg_scorp_attackb.wav", 0.25f, 2.0f, 0, 60);
+	}
+
 	SetTouch(nullptr);
 }
 
@@ -1217,10 +1296,10 @@ void CBeak::StartTask(Task_t* pTask)
 
 	case TASK_BEAK_ROAR:
 		m_iTaskStatus = TASKSTATUS_RUNNING;
-		if (m_flVoiceTime < gpGlobals->time)
+		if (m_tNextSoundTime < gpGlobals->time)
 		{
 			m_IdealActivity = ACT_THREAT_DISPLAY;
-			m_flVoiceTime = gpGlobals->time + 9.0f;
+			m_tNextSoundTime = gpGlobals->time + 9.0f;
 			PlayVoice(1);
 		}
 		else
@@ -1231,30 +1310,34 @@ void CBeak::StartTask(Task_t* pTask)
 	{
 		m_iTaskStatus = TASKSTATUS_RUNNING;
 		m_IdealActivity = ACT_MELEE_ATTACK2;
-		m_flLeapReady = gpGlobals->time + 3.0f;
+		m_tNextMeleeTime = gpGlobals->time + 3.0f;
 		ClearBits(pev->flags, FL_ONGROUND);
 		EMIT_SOUND_DYN(edict(), CHAN_WEAPON, "beak/attack2.wav", 0.7f, 0.8f, 0, m_iVoicePitch);
 
 		const float flGravity = CVAR_GET_FLOAT("sv_gravity");
 		if (m_hEnemy != nullptr)
 		{
-			// Retail aims at the enemy's body target with a lead along the enemy velocity, speed 2.5 x
-			// distance capped at 500, plus gravity * 0.625 * 0.3 on z. Simplification: the lead is
-			// distance / 500 seconds (the retail float arithmetic of the lead term is not unambiguous).
-			const Vector vecTarget = m_hEnemy->BodyTarget(pev->origin);
-			const float flDist = (vecTarget - pev->origin).Length();
-			Vector vecAim = vecTarget;
-			const Vector vecToEnemy = (vecTarget - pev->origin).Normalize();
+			// Retail 0x100c0f32..0x100c11b2: delta = BodyTarget(origin) - origin;
+			// dist = |delta|; lead = dist (stored at [esp+0x18] by fstps at
+			// 0x100c0fba and only cleared to 0 when dot(toEnemy, velDir) < 0.4
+			// and dist > 100). The zero-velocity direction fallback is (0,0,1)
+			// (pushes 1.0,0,0 at 0x100c1008). Speed = |aimDelta| * 2.5
+			// (double 0x100ea898), capped at 500.0 (float 0x100ed638), then
+			// aimDelta is normalized; z += gravity * 0.625 (double
+			// 0x10102d00) * 0.3 (double 0x100ea848).
+			const Vector vecDelta = m_hEnemy->BodyTarget(pev->origin) - pev->origin;
+			const float flDist = vecDelta.Length();
+			const Vector vecToEnemy = vecDelta.Normalize();
 			const Vector vecEnemyVel = m_hEnemy->pev->velocity;
-			const Vector vecVelDir = vecEnemyVel.Length() > 0 ? vecEnemyVel.Normalize() : Vector(1, 0, 0);
-			float flLead = flDist / 500.0f;
+			const Vector vecVelDir = vecEnemyVel.Length() > 0 ? vecEnemyVel.Normalize() : Vector(0, 0, 1);
+			float flLead = flDist;
 			if (DotProduct(vecToEnemy, vecVelDir) < 0.4f && flDist > 100)
 				flLead = 0;
-			vecAim = vecAim + vecEnemyVel * flLead;
-			float flSpeed = (vecAim - pev->origin).Length() * 2.5f;
+			Vector vecAim = vecDelta + vecEnemyVel * flLead;
+			float flSpeed = vecAim.Length() * 2.5f;
 			if (flSpeed > 500.0f)
 				flSpeed = 500.0f;
-			pev->velocity = (vecAim - pev->origin).Normalize() * flSpeed;
+			pev->velocity = vecAim.Normalize() * flSpeed;
 			pev->velocity.z += flGravity * 0.625f * 0.3f;
 		}
 		else
@@ -1291,9 +1374,13 @@ void CBeak::StartTask(Task_t* pTask)
 			const float flHalfGravity = CVAR_GET_FLOAT("sv_gravity") * 0.5f;
 			pev->velocity = gpGlobals->v_forward * (100.0f * RANDOM_FLOAT(-1.0f, 1.0f));
 			pev->velocity.z += RANDOM_FLOAT(0.1f, 0.4f) * flHalfGravity;
-			pev->velocity.z += RANDOM_FLOAT(-0.4f, 0.4f) * flHalfGravity;
+			// Retail 0x100c1474 adds the second jitter term to velocity.x
+			// (+0x20), not velocity.z (+0x28).
+			pev->velocity.x += RANDOM_FLOAT(-0.4f, 0.4f) * flHalfGravity;
 		}
-		TaskFail(); // retail sets bits_COND_TASK_FAILED on the way out (see 0x100c1329 tail)
+		// No TaskFail here: retail sets bits_COND_TASK_FAILED only in the
+		// early SEE_ENEMY branch (0x100c134b..0x100c135a); the leap/velocity
+		// path ends at 0x100c1471 with ret $4 without touching conditions.
 		break;
 
 	default:
@@ -1310,9 +1397,9 @@ void CBeak::RunTask(Task_t* pTask)
 		// Never completes by itself; loops the eating sound every 9 s once the sequence finished.
 		if (!m_fSequenceFinished)
 			return;
-		if (gpGlobals->time <= m_flVoiceTime)
+		if (gpGlobals->time <= m_tNextSoundTime)
 			return;
-		m_flVoiceTime = gpGlobals->time + 9.0f;
+		m_tNextSoundTime = gpGlobals->time + 9.0f;
 		PlayVoice(0);
 		return;
 
@@ -1328,15 +1415,27 @@ void CBeak::RunTask(Task_t* pTask)
 		break;
 
 	case TASK_BEAK_GOTO_FOOD:
+	{
 		if (m_hTargetEnt == nullptr)
 		{
 			TaskFail();
 			return;
 		}
-		if (MoveToTarget(ACT_WALK, 2.0f))
+		CBaseEntity* pTarget = m_hTargetEnt;
+		const Vector vecTarget = pTarget->BodyTarget(pev->origin);
+		if ((vecTarget - pev->origin).Length() >= 100.0f)
+		{
+			m_vecMoveGoal = pTarget->pev->origin;
+			if (!MoveToTarget(ACT_WALK, 2.0f))
+				TaskFail();
 			return;
-		TaskFail();
+		}
+		// Retail @0x100c1520 case 0x65: below 100 units the GOTO_FOOD task
+		// completes immediately (falls through to TaskComplete); it does not
+		// keep walking to the target until 2 units.
+		TaskComplete();
 		return;
+	}
 
 	case TASK_BEAK_URGENT:
 		ChangeYaw((int)pev->yaw_speed);
@@ -1397,7 +1496,7 @@ Schedule_t* CBeak::GetSchedule()
 		{
 			if (HasConditions(bits_COND_LIGHT_DAMAGE | bits_COND_HEAVY_DAMAGE))
 			{
-				m_bHungry = false;
+				m_iRelaxed = 0;
 				if (RANDOM_LONG(0, 99) < 10)
 				{
 					if (RANDOM_LONG(0, 99) < 30)
@@ -1411,7 +1510,7 @@ Schedule_t* CBeak::GetSchedule()
 				return GetScheduleOfType(SCHED_MELEE_ATTACK2);
 		}
 		else
-			m_bHungry = true;
+			m_iRelaxed = 1;
 	}
 	else if (m_MonsterState == MONSTERSTATE_ALERT)
 	{
@@ -1421,21 +1520,21 @@ Schedule_t* CBeak::GetSchedule()
 		if (HasConditions(bits_COND_HEAR_SOUND))
 		{
 			CSound* pSound = PBestSound();
-			if (pSound && (pSound->m_iType & 0x21) != 0)
+			if (pSound && (pSound->m_iType & (bits_SOUND_COMBAT | bits_SOUND_DANGER)) != 0)
 			{
-				m_bHungry = false;
+				m_iRelaxed = 0;
 				MakeIdealYaw(pSound->m_vecOrigin);
 				return &slBeakUrgent[0];
 			}
 		}
 		if (HasConditions(bits_COND_LIGHT_DAMAGE | bits_COND_HEAVY_DAMAGE))
 		{
-			m_bHungry = false;
+			m_iRelaxed = 0;
 			if (RANDOM_LONG(0, 99) >= 10)
 				return GetScheduleOfType(SCHED_TAKE_COVER_FROM_ORIGIN);
 			return GetScheduleOfType(SCHED_SMALL_FLINCH); // retail: 30% type 0x11, else type 0x2c (same table)
 		}
-		if (HasConditions(bits_COND_SMELL_FOOD) && m_bHungry)
+		if (HasConditions(bits_COND_SMELL_FOOD) && m_iRelaxed == 1)
 			return GetScheduleOfType(SCHED_BEAK_EAT);
 	}
 	return CBaseMonster::GetSchedule();

@@ -63,6 +63,7 @@
 #include "weapons.h"
 #include "skill.h"
 #include "saverestore.h"
+#include "decals.h"
 
 //=========================================================
 // monster_gator - CGator.
@@ -527,6 +528,16 @@ void CClusterGrenade::ClusterDetonate()
 	Vector vecEnd = pev->origin - Vector(0, 0, 64);
 	UTIL_TraceLine(vecStart, vecEnd, ignore_monsters, edict(), &tr);
 	pev->origin = tr.vecEndPos;
+
+	// Branddecal an der Detonationsflaeche (wie env_explosion / CGrenade):
+	// Cluster-Granaten setzten bisher nur FX/Schaden, keinen Scorch-Fleck.
+	if (tr.flFraction < 1.0f)
+	{
+		if (RANDOM_FLOAT(0, 1) < 0.5f)
+			UTIL_DecalTrace(&tr, DECAL_SCORCH1);
+		else
+			UTIL_DecalTrace(&tr, DECAL_SCORCH2);
+	}
 
 	PLAYBACK_EVENT_FULL(FEV_GLOBAL, edict(), m_usClusterExplosion, 0.0f, pev->origin, g_vecZero, 0.0f, 0.0f, 0, 0, 0, 0);
 	UTIL_ExplosionEffects(pev->origin, 400.0f);

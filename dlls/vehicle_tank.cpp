@@ -53,7 +53,10 @@ static bool IgnoreOwnTankTarget(CBaseEntity* pOther, entvars_t* pevProjectile)
 		return false;
 	if (pevProjectile->owner != nullptr && pOther->edict() == pevProjectile->owner)
 		return true;
-	if (strncmp(STRING(pOther->pev->classname), "vehicle_tank", 12) == 0)
+	if (FClassnameIs(pOther->pev, "vehicle_tank") ||
+		FClassnameIs(pOther->pev, "vehicle_tank_body") ||
+		FClassnameIs(pOther->pev, "vehicle_tank_turret") ||
+		FClassnameIs(pOther->pev, "vehicle_tank_barrel"))
 		return true;
 	if (pOther->IsPlayer() && pevProjectile->owner != nullptr)
 	{
@@ -167,6 +170,7 @@ public:
 	// tank - reproduced directly via the driver pointer rather than a
 	// separate flag.
 	int Classify() override { return m_pDriver ? 2 : CLASS_NONE; }
+	CBaseEntity* GetDriver() const { return m_pDriver; }
 
 	void EXPORT BuildVehicleThink();
 	void EXPORT WithPlayerThink();
@@ -216,11 +220,18 @@ public:
 	float m_flChassisTurnRate = 0;
 	float m_flNextDriveUpdate = 0;
 	float m_flNextChassisFire = 0;
+	bool m_bWallContact = false;
+	float m_flNextBreakDebris = 0;
+	int m_iGibRock = 0;
+	int m_iGibMetal = 0;
+	int m_iGibWood = 0;
 	float m_flNextRocketFire = 0;
 	float m_flNextJumpCheck = 0;
 	float m_flNextAutoCannonFire = 0;
+	int m_iAutoCannonSide = 0; // toggles GetAttachment 3/2 (Retail +0x31c)
 	unsigned short m_usTankMG = 0; // Retail: events/tankmguns.sc
 	float m_flNextBodyHud = 0;
+	float m_flNextRamSound = 0;
 	int m_iLastTurretHudFrame = -1;
 };
 LINK_ENTITY_TO_CLASS(vehicle_tank, CVehicleTank);
@@ -288,6 +299,11 @@ void CVehicleTank::Precache()
 	PrecacheSound("tank/engineidle.wav");
 	PrecacheSound("tank/firering.wav");
 	PrecacheSound("ambience/flameburst1.wav");
+	// Retail Tank-Precache zieht die drei Gib-Modelle fuer TE_BREAKMODEL
+	// beim Wandaufprall (FUN_1009ed30) vor.
+	m_iGibRock = PrecacheModel("models/rockgibs.mdl");
+	m_iGibMetal = PrecacheModel("models/metalgibs.mdl");
+	m_iGibWood = PrecacheModel("models/woodgibs.mdl");
 }
 
 void CVehicleTank::Spawn()
@@ -375,6 +391,7 @@ void CVehicleTank::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE u
 	auto pPlayer = static_cast<CBasePlayer*>(pActivator);
 	m_pDriver = pPlayer;
 	pPlayer->m_pTank = this;
+	pPlayer->m_pVehicle = this; // Retail UseVehicle: player+0x270 EHANDLE -> tank
 
 	// RE-bestaetigt (CVehicleTank::UseVehicle, 0x1009e520): der Fahrer wird
 	// waehrend der Fahrt bewegungs-/kollisionslos und unsichtbar (die Sicht
@@ -399,6 +416,7 @@ void CVehicleTank::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE u
 
 	m_flChassisSpeed = 0;
 	m_flChassisTurnRate = 0;
+	m_bWallContact = false;
 	m_flNextDriveUpdate = gpGlobals->time;
 	m_flNextJumpCheck = gpGlobals->time + 0.5f;
 
@@ -410,10 +428,11 @@ void CVehicleTank::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE u
 	SendTankState(m_iFuelState == 0 ? 2 : 1);
 	if (m_iFuelState == 0 && pPlayer->m_fHasTankGas)
 	{
-		EMIT_SOUND_DYN(pPlayer->edict(), CHAN_STATIC, "tank/glug.wav", 0.8f, ATTN_NORM, 0, 100);
+		EMIT_SOUND_DYN(pPlayer->edict(), CHAN_STATIC, "tank/glug.wav", m_flVolume, ATTN_NORM, 0, 100);
 		pPlayer->m_fHasTankGas = false;
 		pPlayer->m_fTankGasFlag279 = false;
 		m_iFuelState = 3;
+		ALERT(at_aiconsole, "[tank] refuel gas consumed fuel=3\n");
 		pev->nextthink = gpGlobals->time + 5.0f;
 	}
 	else if (m_iFuelState == 2)
@@ -422,6 +441,7 @@ void CVehicleTank::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE u
 	}
 	EMIT_SOUND_DYN(pPlayer->edict(), CHAN_VOICE, "tank/engineidle.wav", 0, ATTN_NORM, 0, 100);
 	EMIT_SOUND_DYN(pPlayer->edict(), CHAN_BODY, "tank/turn.wav", 0, ATTN_NORM, 0, 100);
+	EMIT_SOUND_DYN(pPlayer->edict(), CHAN_ITEM, "tank/scrapewall.wav", 0, ATTN_NORM, 0, 100);
 	UpdateDriverCamera();
 }
 
@@ -434,6 +454,7 @@ void CVehicleTank::Dismount()
 	DBG_LOG("TANK %d Dismount driver=%d fuel=%d origin=(%.1f %.1f %.1f)", ENTINDEX(edict()),
 		ENTINDEX(pPlayer->edict()), m_iFuelState, pev->origin.x, pev->origin.y, pev->origin.z);
 	pPlayer->m_pTank = nullptr;
+	pPlayer->m_pVehicle = nullptr;
 
 	// Symmetrischer Rueckbau des Use()-Zustands, RE-bestaetigt (Dismount-
 	// Routine @0x1009e950): movetype=3(MOVETYPE_WALK)/solid=3(SOLID_SLIDEBOX)
@@ -464,6 +485,7 @@ void CVehicleTank::Dismount()
 	m_pDriver = nullptr;
 	m_flChassisSpeed = 0;
 	m_flChassisTurnRate = 0;
+	m_bWallContact = false;
 
 	SetThink(&CVehicleTank::WithoutPlayerThink);
 	pev->nextthink = gpGlobals->time;
@@ -555,6 +577,38 @@ void CVehicleTank::WithPlayerThink()
 				m_flChassisTurnRate -= 25.0f;
 		}
 		m_flChassisTurnRate = V_max(-100.0f, V_min(100.0f, m_flChassisTurnRate));
+
+		// Retail FUN_100997d0: Motor-/Ketten-/Wandschleif-Sounds werden alle
+		// 0.1 s mit SND_CHANGE_VOL (bzw. VOL|PITCH) nachgefuehrt.
+		// engine: factor = abs(speed)*0.004; vol = (factor*0.3 + 0.3 wenn
+		// fuel!=0) * m_flVolume; turn: abs(turn)*0.01, mind. factor, max 1.
+		const float flSpeedFactor = fabsf(m_flChassisSpeed) * 0.004f;
+		float flEngineVol = flSpeedFactor * 0.3f;
+		if (m_iFuelState != 0)
+			flEngineVol += 0.3f;
+		flEngineVol *= m_flVolume;
+		EMIT_SOUND_DYN(pPlayer->edict(), CHAN_VOICE, "tank/engineidle.wav", flEngineVol, 0.8f, SND_CHANGE_VOL, 100);
+		float flTurnVol = fabsf(m_flChassisTurnRate) * 0.01f;
+		if (flTurnVol < flSpeedFactor)
+			flTurnVol = flSpeedFactor;
+		if (flTurnVol > 1.0f)
+			flTurnVol = 1.0f;
+		flTurnVol *= m_flVolume;
+		EMIT_SOUND_DYN(pPlayer->edict(), CHAN_BODY, "tank/turn.wav", flTurnVol, 0.8f, SND_CHANGE_VOL, 100);
+		// scrapewall: Retail spielt es nur bei Wandkontakt (this+0x2b0 != 0)
+		// mit fVar7*m_flVolume und Pitch 0x3c - ftol(speed); sonst Volumen 0.
+		// Wandkontakt wird hier ueber den Kollisions-Trace genaehert.
+		if (m_bWallContact)
+		{
+			int iPitch = 60 - (int)(fabsf(m_flChassisSpeed) * 0.1f);
+			if (iPitch < 1) iPitch = 1;
+			EMIT_SOUND_DYN(pPlayer->edict(), CHAN_ITEM, "tank/scrapewall.wav", flSpeedFactor * m_flVolume, 0.8f,
+				SND_CHANGE_VOL | SND_CHANGE_PITCH, iPitch);
+		}
+		else
+		{
+			EMIT_SOUND_DYN(pPlayer->edict(), CHAN_ITEM, "tank/scrapewall.wav", 0.0f, 0.8f, SND_CHANGE_VOL, 100);
+		}
 	}
 
 	pev->angles.y = UTIL_AngleMod(pev->angles.y + m_flChassisTurnRate * 0.02f);
@@ -576,6 +630,7 @@ void CVehicleTank::WithPlayerThink()
 	m_pBody->pev->solid = iBodySolid;
 	m_pTurret->pev->solid = iTurretSolid;
 	m_pBarrel->pev->solid = iBarrelSolid;
+	m_bWallContact = (tr.flFraction < 1.0f);
 	if (tr.flFraction < 1.0f && m_flNextBodyHud < gpGlobals->time)
 	{
 		// Retail's collision helper selects TankBody state 1/2 from the
@@ -585,6 +640,55 @@ void CVehicleTank::WithPlayerThink()
 		const float impactSide = DotProduct(vecWanted - pev->origin, tr.vecPlaneNormal);
 		SendTankBodyState(impactSide <= 0.0f ? 2 : 1);
 		m_flNextBodyHud = gpGlobals->time + 2.0f;
+		if (m_flNextRamSound < gpGlobals->time)
+		{
+			// Retail FUN_10099d40: Lautstaerke = (abs((int)(m_flLastSpeed*0.004))*0.5+0.3)*m_flVolume
+			// (Geschwindigkeitswert +0x2e0; 0.004/0.5/0.3 aus .rdata), CHAN_STATIC,
+			// 0.8-s-Sperre.
+			float flRamVolume = (fabsf((float)(int)(m_flChassisSpeed * 0.004f)) * 0.5f + 0.3f) * m_flVolume;
+			EMIT_SOUND_DYN(pPlayer->edict(), CHAN_STATIC, "tank/ramwall.wav", flRamVolume, ATTN_NORM, 0, 100);
+			m_flNextRamSound = gpGlobals->time + 0.8f;
+		}
+		// Retail FUN_1009ed30: bei >50 u/s Wandaufprall TE_BREAKMODEL (8 Gibs,
+		// life 0.1s, flags 0x40) mit Materialwahl aus der Wandtextur
+		// (C/D/T/V=rockgibs, G=woodgibs, sonst metalgibs), 0.2-s-Sperre.
+		if (fabsf(m_flChassisSpeed) > 50.0f && m_flNextBreakDebris < gpGlobals->time)
+		{
+			const char* pszTex = TRACE_TEXTURE(tr.pHit ? tr.pHit : edict(), tr.vecEndPos + tr.vecPlaneNormal * 1.0f, pev->origin);
+			char chTex = 0;
+			if (pszTex)
+			{
+				// Retail FUN_10050ee0/PM_FindTextureType: fuehrende
+				// Sonderzeichen entfernen, Materialzeichen bestimmen.
+				while (*pszTex == '+' || *pszTex == '-' || *pszTex == '{' ||
+					*pszTex == '!' || *pszTex == '~' || *pszTex == ' ')
+					++pszTex;
+				chTex = *pszTex;
+			}
+			int iModel = m_iGibMetal;
+			if (chTex == 'C' || chTex == 'D' || chTex == 'T' || chTex == 'V')
+				iModel = m_iGibRock;
+			else if (chTex == 'G')
+				iModel = m_iGibWood;
+			MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, tr.vecEndPos);
+			WRITE_BYTE(TE_BREAKMODEL);
+			WRITE_COORD(tr.vecEndPos.x);
+			WRITE_COORD(tr.vecEndPos.y);
+			WRITE_COORD(tr.vecEndPos.z);
+			WRITE_COORD(1.0f);
+			WRITE_COORD(1.0f);
+			WRITE_COORD(1.0f);
+			WRITE_COORD(RANDOM_FLOAT(-25.0f, 25.0f));
+			WRITE_COORD(RANDOM_FLOAT(-25.0f, 25.0f));
+			WRITE_COORD(RANDOM_FLOAT(0.0f, 25.0f));
+			WRITE_BYTE(20);
+			WRITE_SHORT(iModel);
+			WRITE_BYTE(8);
+			WRITE_BYTE(1);
+			WRITE_BYTE(0x40);
+			MESSAGE_END();
+			m_flNextBreakDebris = gpGlobals->time + 0.2f;
+		}
 	}
 	if (tr.flFraction > 0)
 		UTIL_SetOrigin(pev, pev->origin + (vecWanted - pev->origin) * tr.flFraction);
@@ -603,9 +707,14 @@ void CVehicleTank::WithPlayerThink()
 	SetBoneController(0, V_min(120.0f, flRelativeYaw));
 	SetBoneController(1, V_min(120.0f, V_max(0.0f, flRelativeYaw - 120.0f)));
 	SetBoneController(2, V_min(120.0f, V_max(0.0f, flRelativeYaw - 240.0f)));
-	SetBoneController(3, m_pBarrel->pev->angles.x);
+	SetBoneController(3, UTIL_AngleDiff(m_pBarrel->pev->angles.x, m_pTurret->pev->angles.x));
 
-	int iHudFrame = ((int)(flRelativeYaw / 22.5f)) & 15;
+	// Fairbank-Referenz: tankturret.spr ist im Uhrzeigersinn sortiert (Frame 0
+	// oben, 4 rechts, 8 unten, 12 links). GoldSrc-Yaw steigt gegen den
+	// Uhrzeigersinn, daher fuer die HUD-Anzeige negieren (Rechtsdrehung des
+	// Turms = Frame-Anstieg, nicht Spiegelung).
+	const float flHudYaw = UTIL_AngleMod(-flRelativeYaw);
+	const int iHudFrame = ((int)(flHudYaw / 22.5f + 0.5f)) & 15;
 	if (iHudFrame != m_iLastTurretHudFrame)
 	{
 		MESSAGE_BEGIN(MSG_ONE, gmsgTurretPos, NULL, pPlayer->pev);
@@ -625,7 +734,11 @@ void CVehicleTank::WithPlayerThink()
 	// Schwelle) zwischen Sequenz 0 ("offline", starre Pose) und 1 hin und
 	// her - genau das gemeldete Wackeln. Sequenz 0 bleibt fuer
 	// WithoutPlayerThink() (echter Motor-aus-Zustand, kein Fahrer).
-	pev->sequence = 1;
+	// Motormodell: solange Treibstoff vorhanden ist, laeuft Sequenz 1
+	// ("engine"); nach trigger_tankoutofgas (Retail: FUN_10099d40
+	// Motorstopp) steht der Panzer auf Sequenz 0 ("offline").
+	pev->sequence = (m_iFuelState <= 1) ? 0 : 1;
+	pev->framerate = (m_iFuelState <= 1) ? 0.0f : 1.0f;
 	StudioFrameAdvance();
 
 	if (m_iFuelState == 2 && FBitSet(buttons, IN_ATTACK) && !FBitSet(pev->spawnflags, SF_TANK_NO_MACHINEGUNS))
@@ -746,7 +859,14 @@ void CVehicleTank::FireChassisWeapon()
 		m_pBarrel->pev->origin, m_pBarrel->pev->angles, 0.0f, 0.0f, 0, 0, 0, 0);
 	CSoundEnt::InsertSound(bits_SOUND_COMBAT, m_pBarrel->pev->origin, 2048, 0.1f);
 
-	CBaseEntity* pRound = CBaseEntity::Create("vehicle_tank_shell", m_pBarrel->pev->origin, m_pBarrel->pev->angles, edict());
+	// Xash3D blockiert MOVETYPE_FLY bereits am eigenen SOLID_BSP-Rohr,
+	// wenn das Projektil exakt in dessen Brush-Ursprung startet (Retail:
+	// Rohr-Ursprung). 72 Units entlang der Rohrachse sind ausserhalb des
+	// ca. 60 Units langen Rohr-Brushes und des Turms, aber noch innerhalb
+	// der Panzerhuelle; verhindert Selbstblockade ohne Retail-Ursprung zu
+	// veraendern.
+	Vector vecShellOrigin = m_pBarrel->pev->origin + gpGlobals->v_forward * 72.0f;
+	CBaseEntity* pRound = CBaseEntity::Create("vehicle_tank_shell", vecShellOrigin, m_pBarrel->pev->angles, edict());
 	if (pRound)
 	{
 		pRound->pev->movetype = MOVETYPE_FLY; // direct-fire round, not the lobbed main-cannon arc
@@ -791,10 +911,34 @@ void CVehicleTank::FireAutoCannon()
 
 	pev->effects |= EF_MUZZLEFLASH;
 
-	UTIL_MakeVectors(m_pBarrel->pev->angles);
-	Vector vecSrc = m_pBarrel->pev->origin + gpGlobals->v_forward * 32;
+	// Retail FUN_1009f1f0: feuert aus dem CHASSIS (m_pBody, +0x2a0),
+	// nicht aus dem Turm/Rohr. Liest die Body-Winkel, addiert 4.0 Grad
+	// Pitch, bildet vecSrc = Body-Origin + forward*32 + up*16 und die
+	// Schussrichtung (forward*2048 - up*16) normalisiert; Streuung
+	// (0.0349)^3, Reichweite 8192, Schaden 50, Bullet-Typ 2.
+	int iAttachment;
+	if (m_iAutoCannonSide == 0)
+	{
+		iAttachment = 3;
+		m_iAutoCannonSide = 1;
+	}
+	else
+	{
+		iAttachment = 2;
+		m_iAutoCannonSide = 0;
+	}
+	Vector vecSrc = m_pBody->pev->origin;
+	Vector vecAttachAngles;
+	GetAttachment(iAttachment, vecSrc, vecAttachAngles);
 
-	FireBullets(1, vecSrc, gpGlobals->v_forward, Vector(0.035, 0.035, 0.035), 8192, BULLET_MONSTER_12MM, 2, 50);
+	Vector vecAngles = m_pBody->pev->angles;
+	vecAngles.x += 4.0f;
+	UTIL_MakeVectors(vecAngles);
+	vecSrc = vecSrc + gpGlobals->v_forward * 32.0f;
+	Vector vecDir = (gpGlobals->v_forward * 2048.0f - gpGlobals->v_up * 16.0f).Normalize();
+
+	FireBullets(1, vecSrc, vecDir, Vector(0.0349f, 0.0349f, 0.0349f), 8192, BULLET_MONSTER_12MM, 2, 50);
+	ALERT(at_aiconsole, "[tank] autocannon shot attach=%d org=(%.0f %.0f %.0f)\n", iAttachment, vecSrc.x, vecSrc.y, vecSrc.z);
 }
 
 //=========================================================
@@ -806,6 +950,7 @@ void CVehicleTank::FireAutoCannon()
 class CVehicleTankShell : public CBaseEntity
 {
 public:
+	int m_iExplosionSprite = 0; // Retail global 0x10142cae = sprites/tank1.spr
 	void Spawn() override;
 	void Precache() override;
 	void EXPORT ShellTouch(CBaseEntity* pOther);
@@ -824,7 +969,9 @@ LINK_ENTITY_TO_CLASS(vehicle_tank_shell, CVehicleTankShell);
 void CVehicleTankShell::Precache()
 {
 	PrecacheModel("models/artillary.mdl"); // sic - authentic typo in the original asset
-	PrecacheModel("sprites/smoke.spr");
+	PrecacheModel("sprites/dmlsmoke.spr");
+	PrecacheModel("sprites/part2.spr");
+	m_iExplosionSprite = PrecacheModel("sprites/tank1.spr");
 	PrecacheSound("weapons/rocket1.wav");
 	PrecacheSound("tank/firering.wav");
 }
@@ -846,6 +993,21 @@ void CVehicleTankShell::Spawn()
 	SetThink(&CVehicleTankShell::OrientThink);
 	pev->nextthink = gpGlobals->time + 0.1;
 
+	// Retail Spawn: spielt weapons/rocket1.wav UND tank/firering.wav und
+	// erzeugt einen dynamischen Lichtblitz (siehe tank_vehicle_system.md).
+	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pev->origin);
+	WRITE_BYTE(TE_DLIGHT);
+	WRITE_COORD(pev->origin.x);
+	WRITE_COORD(pev->origin.y);
+	WRITE_COORD(pev->origin.z);
+	WRITE_BYTE(20);   // radius / 10
+	WRITE_BYTE(255);
+	WRITE_BYTE(255);
+	WRITE_BYTE(255);
+	WRITE_BYTE(5); // life / 10
+	WRITE_BYTE(0); // decay
+	MESSAGE_END();
+	EMIT_SOUND_DYN(ENT(pev), CHAN_ITEM, "weapons/rocket1.wav", 1.0, ATTN_NORM, 0, 100);
 	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "tank/firering.wav", 1.0, ATTN_NORM, 0, 100);
 }
 
@@ -866,18 +1028,36 @@ void CVehicleTankShell::OrientThink()
 
 void CVehicleTankShell::ShellTouch(CBaseEntity* pOther)
 {
+	// Retail ShellTouch (0x100a0460): Treffer auf Turm/Rohr (auch fremder
+	// Panzer) werden ignoriert.
+	if (FClassnameIs(pOther->pev, "vehicle_tank_turret") || FClassnameIs(pOther->pev, "vehicle_tank_barrel"))
+		return;
 	if (IgnoreOwnTankTarget(pOther, pev))
 		return;
+	// Retail: PointContents==CONTENTS_SKY (-6) -> stiller Selbstabbau.
+	if (UTIL_PointContents(pev->origin) == CONTENTS_SKY)
+	{
+		UTIL_Remove(this);
+		return;
+	}
+	ALERT(at_aiconsole, "[tank] shell hit %s\n", pOther ? STRING(pOther->pev->classname) : "(null)");
+	EMIT_SOUND_DYN(ENT(pev), CHAN_VOICE, "weapons/rocket1.wav", 1.0f, ATTN_NORM, 0, 100);
+	// Nutzerwunsch/Abweichung wie bei DML-Rakete und Cluster: Wandpuff +
+	// Scorch-Decals am Einschlag statt nur der nackten Explosions-Message.
+	UTIL_ProjectileWallPuff(this, "{scorch1");
+	// Retail: TE_EXPLOSION mit tank1.spr, scale=75 (0x4b), framerate=20
+	// (0x14), flags=TE_EXPLFLAG_NOPARTICLES (8).
 	MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
 	WRITE_BYTE(TE_EXPLOSION);
 	WRITE_COORD(pev->origin.x);
 	WRITE_COORD(pev->origin.y);
 	WRITE_COORD(pev->origin.z);
-	WRITE_SHORT(g_sModelIndexFireball);
-	WRITE_BYTE(30);
-	WRITE_BYTE(15);
-	WRITE_BYTE(TE_EXPLFLAG_NONE);
+	WRITE_SHORT(m_iExplosionSprite ? m_iExplosionSprite : g_sModelIndexFireball);
+	WRITE_BYTE(75);
+	WRITE_BYTE(20);
+	WRITE_BYTE(TE_EXPLFLAG_NOPARTICLES);
 	MESSAGE_END();
+	CSoundEnt::InsertSound(bits_SOUND_COMBAT, pev->origin, 2048, 3.0f);
 	// Nachtrag 2026-09-06 (Nutzerwunsch: Erschuetterung+Lichtblitz bei
 	// jeder Explosion, siehe util.h/UTIL_ExplosionEffects). Kein RE-Fund
 	// - ergaenzt zusaetzlich zu den bereits sorgfaeltig RE-bestaetigten
@@ -894,17 +1074,21 @@ void CVehicleTankShell::ShellTouch(CBaseEntity* pOther)
 	pev->solid = SOLID_NOT;
 	pev->movetype = MOVETYPE_NONE;
 	pev->velocity = g_vecZero;
+	pev->effects |= EF_NODRAW;
 	SetTouch(nullptr);
 	SetThink(&CVehicleTankShell::ShellSmokeThink);
-	pev->nextthink = gpGlobals->time + 0.1;
+	pev->nextthink = gpGlobals->time + 0.3f;
 }
 
 void CVehicleTankShell::ShellSmokeThink()
 {
-	CSprite* pSmoke = CSprite::SpriteCreate("sprites/smoke.spr", pev->origin, true);
+	// Retail ShellSmokeThink (0x100a0b00): sprites/part2.spr, scale 7,
+	// framerate 20, AnimateUntilDead, z+16.
+	CSprite* pSmoke = CSprite::SpriteCreate("sprites/part2.spr", pev->origin, true);
 	if (pSmoke)
 	{
 		pSmoke->SetScale(7.0);
+		pSmoke->pev->framerate = 20.0f;
 		pSmoke->SetTransparency(kRenderTransAlpha, 255, 255, 255, 255, kRenderFxNoDissipation);
 		pSmoke->AnimateAndDie(20.0);
 		pSmoke->pev->origin.z += 16;
@@ -920,15 +1104,32 @@ public:
 	void EXPORT TankIgniteThink();
 	void EXPORT RocketThink();
 	void EXPORT RocketTouch(CBaseEntity* pOther);
+
+		CSprite* m_pFlame = nullptr;
+		CSprite* m_pSmokeRing = nullptr;
+		int m_iTrailFire = 0;
+		int m_iTrailWhite = 0;
+		int m_iExplosionSprite = 0;
+		int m_iSmokeRingModel = 0;
+	void EXPORT RocketSmokeThink();
 };
 LINK_ENTITY_TO_CLASS(vehicle_tank_rocket, CVehicleTankRocket);
 
 void CVehicleTankRocket::Precache()
 {
+	// Retail Precache (FUN_100a1030): dmlrocket, firebeam, white2,
+	// explosion4, smokering, flame, part2 sowie explode4/flameburst/firering.
 	PrecacheModel("models/dmlrocket.mdl");
 	PrecacheModel("sprites/smoke.spr");
+	PrecacheModel("sprites/part2.spr");
+	m_iTrailFire = PrecacheModel("sprites/firebeam.spr");
+	m_iTrailWhite = PrecacheModel("sprites/white2.spr");
+	m_iExplosionSprite = PrecacheModel("sprites/explosion4.spr");
+	m_iSmokeRingModel = PrecacheModel("sprites/smokering.spr");
+	PrecacheModel("sprites/flame.spr");
 	PrecacheSound("tank/firering.wav");
 	PrecacheSound("ambience/flameburst1.wav");
+	PrecacheSound("weapons/explode4.wav");
 }
 
 void CVehicleTankRocket::Spawn()
@@ -953,23 +1154,66 @@ void CVehicleTankRocket::Spawn()
 	pev->nextthink = gpGlobals->time + 0.1;
 
 	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "tank/firering.wav", 1.0, ATTN_NORM, 0, 100);
+
+	// Retail Spawn (FUN_100a1160): zwei TE_BEAMFOLLOW-Leuchtspuren
+	// (firebeam 20 Leben/5 Breite, gelb; white2 9 Leben/1 Breite, weiss)
+	// plus angehaengte Flammen-Sprite (sprites/flame.spr, kRenderTransAdd,
+	// weiss, framerate 15, scale 1, MOVETYPE_FOLLOW am Raketen-edict).
+	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
+	WRITE_BYTE(TE_BEAMFOLLOW);
+	WRITE_SHORT(entindex());
+	WRITE_SHORT(m_iTrailFire);
+	WRITE_BYTE(20);
+	WRITE_BYTE(5);
+	WRITE_BYTE(224);
+	WRITE_BYTE(224);
+	WRITE_BYTE(100);
+	WRITE_BYTE(255);
+	MESSAGE_END();
+
+	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
+	WRITE_BYTE(TE_BEAMFOLLOW);
+	WRITE_SHORT(entindex());
+	WRITE_SHORT(m_iTrailWhite);
+	WRITE_BYTE(9);
+	WRITE_BYTE(1);
+	WRITE_BYTE(255);
+	WRITE_BYTE(255);
+	WRITE_BYTE(255);
+	WRITE_BYTE(150);
+	MESSAGE_END();
+
+	m_pFlame = CSprite::SpriteCreate("sprites/flame.spr", pev->origin, true);
+	if (m_pFlame)
+	{
+		m_pFlame->SetTransparency(kRenderTransAdd, 255, 255, 255, 255, kRenderFxNoDissipation);
+		m_pFlame->pev->framerate = 15.0f;
+		m_pFlame->pev->scale = 1.0f;
+		m_pFlame->pev->skin = ENTINDEX(edict());
+		m_pFlame->pev->body = 0;
+		m_pFlame->pev->aiment = edict();
+		m_pFlame->pev->movetype = MOVETYPE_FOLLOW;
+		m_pFlame->pev->solid = SOLID_NOT;
+	}
 }
 
 void CVehicleTankRocket::TankIgniteThink()
 {
+	// Retail TankIgniteThink (0x100a1520): TE_BEAMFOLLOW (firebeam, weiss,
+	// 20 Leben, 5 Breite), MOVETYPE_FLY, EF_LIGHT, flameburst1.
 	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pev->origin);
-	WRITE_BYTE(TE_DLIGHT);
-	WRITE_COORD(pev->origin.x);
-	WRITE_COORD(pev->origin.y);
-	WRITE_COORD(pev->origin.z);
-	WRITE_BYTE(20);   // radius / 10
+	WRITE_BYTE(TE_BEAMFOLLOW);
+	WRITE_SHORT(entindex());
+	WRITE_SHORT(m_iTrailFire);
+	WRITE_BYTE(20);
+	WRITE_BYTE(5);
 	WRITE_BYTE(255);
 	WRITE_BYTE(255);
 	WRITE_BYTE(255);
-	WRITE_BYTE(5); // life / 10
-	WRITE_BYTE(0); // decay
+	WRITE_BYTE(255);
 	MESSAGE_END();
 
+	pev->movetype = MOVETYPE_FLY;
 	pev->effects |= EF_LIGHT;
 	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "ambience/flameburst1.wav", 1.0, ATTN_NORM, 0, 100);
 
@@ -981,11 +1225,13 @@ void CVehicleTankRocket::RocketThink()
 {
 	pev->nextthink = gpGlobals->time + 0.1;
 
+
 	// RE-bestaetigt: Weltgrenzen-Check (+-4096 je Achse), sonst Selbstentfernung.
 	if (pev->origin.x < -4096 || pev->origin.x > 4096 ||
 		pev->origin.y < -4096 || pev->origin.y > 4096 ||
 		pev->origin.z < -4096 || pev->origin.z > 4096)
 	{
+		if (m_pFlame) { UTIL_Remove(m_pFlame); m_pFlame = nullptr; }
 		UTIL_Remove(this);
 		return;
 	}
@@ -1046,31 +1292,118 @@ void CVehicleTankRocket::RocketThink()
 	}
 }
 
+void CVehicleTankRocket::RocketSmokeThink()
+{
+	// Retail RocketSmokeThink (0x100a1ec0): ein einzelnes smokering-Sprite
+	// waechst in 0.1-s-Schritten um 0.2 (Start 0.2) bis >3.0 und entfernt
+	// dann Sprite und Rakete.
+	if (!m_pSmokeRing)
+	{
+		m_pSmokeRing = CSprite::SpriteCreate("sprites/smokering.spr", pev->origin, false);
+		if (m_pSmokeRing)
+		{
+			m_pSmokeRing->SetScale(0.2f);
+			m_pSmokeRing->SetTransparency(kRenderTransAlpha, 255, 255, 255, 255, kRenderFxNoDissipation);
+			m_pSmokeRing->pev->framerate = 10.0f;
+			UTIL_SetOrigin(m_pSmokeRing->pev, pev->origin);
+		}
+	}
+	else
+	{
+		m_pSmokeRing->pev->scale += 0.2f;
+	}
+	pev->nextthink = gpGlobals->time + 0.1f;
+	if (m_pSmokeRing && m_pSmokeRing->pev->scale > 3.0f)
+	{
+		UTIL_Remove(m_pSmokeRing);
+		m_pSmokeRing = nullptr;
+		UTIL_Remove(this);
+	}
+}
+
 void CVehicleTankRocket::RocketTouch(CBaseEntity* pOther)
 {
+	if (FClassnameIs(pOther->pev, "vehicle_tank_turret") || FClassnameIs(pOther->pev, "vehicle_tank_barrel"))
+		return;
 	if (IgnoreOwnTankTarget(pOther, pev))
 		return;
+	// Retail RocketTouch (0x100a1610): CONTENTS_SKY -> Flame/Smoke entfernen,
+	// stiller SUB_Remove.
+	if (UTIL_PointContents(pev->origin) == CONTENTS_SKY)
+	{
+		if (m_pFlame) { UTIL_Remove(m_pFlame); m_pFlame = nullptr; }
+		UTIL_Remove(this);
+		return;
+	}
+	ALERT(at_aiconsole, "[tank] rocket hit %s\n", pOther ? STRING(pOther->pev->classname) : "(null)");
+	if (m_pFlame) { UTIL_Remove(m_pFlame); m_pFlame = nullptr; }
+	EMIT_SOUND_DYN(ENT(pev), CHAN_VOICE, "weapons/rocket1.wav", 1.0f, ATTN_NORM, 0, 100);
+	UTIL_ProjectileWallPuff(this, "{scorch1");
+	// Retail: TE_EXPLOSION mit explosion4.spr, scale=60 (0x3c), framerate=15
+	// (0xf), flags=TE_EXPLFLAG_NOPARTICLES (8).
 	MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
 	WRITE_BYTE(TE_EXPLOSION);
 	WRITE_COORD(pev->origin.x);
 	WRITE_COORD(pev->origin.y);
 	WRITE_COORD(pev->origin.z);
-	WRITE_SHORT(g_sModelIndexFireball);
-	WRITE_BYTE(30);
+	WRITE_SHORT(m_iExplosionSprite ? m_iExplosionSprite : g_sModelIndexFireball);
+	WRITE_BYTE(60);
 	WRITE_BYTE(15);
-	WRITE_BYTE(TE_EXPLFLAG_NONE);
+	WRITE_BYTE(TE_EXPLFLAG_NOPARTICLES);
 	MESSAGE_END();
+	// Retail RocketTouch setzt direkt am Einschlag eine animierte Rauch-
+	// Sprite-Entity (zusaetzlich zum Flugschweif); Port hatte nur TE_EXPLOSION.
+	CSprite* pSmoke = CSprite::SpriteCreate("sprites/part2.spr", pev->origin, true);
+	if (pSmoke)
+	{
+		pSmoke->SetScale(7.0);
+		pSmoke->pev->framerate = 10.0f;
+		pSmoke->SetTransparency(kRenderTransAlpha, 255, 255, 255, 255, kRenderFxNoDissipation);
+		pSmoke->AnimateAndDie(10.0);
+		pSmoke->pev->origin.z += 16;
+	}
+	// Retail RocketTouch: CSoundEnt::InsertSound(bits_SOUND_COMBAT, origin,
+	// 2048, 3.0) (FUN_10051b60(1, origin, 0x800, 3.0)).
+	CSoundEnt::InsertSound(bits_SOUND_COMBAT, pev->origin, 2048, 3.0f);
 	// Nachtrag 2026-09-06 (Nutzerwunsch: Erschuetterung+Lichtblitz bei
 	// jeder Explosion, siehe util.h/UTIL_ExplosionEffects).
 	UTIL_ExplosionEffects(pev->origin, pev->dmg * 2.5f);
 
+	// Retail: 30 TE_USERTRACER-Streifen (life=10, color=5, length=10) in
+	// zufaelligen Richtungen um den Einschlagpunkt (30-Schleife in
+	// RocketTouch 0x100a1610).
+	for (int i = 0; i < 30; ++i)
+	{
+		Vector vecDir = gpGlobals->v_up * RANDOM_FLOAT(-1.0f, 1.0f) +
+			gpGlobals->v_right * RANDOM_FLOAT(-1.0f, 1.0f) +
+			gpGlobals->v_forward * RANDOM_FLOAT(-1.0f, 1.0f);
+		vecDir = vecDir.Normalize();
+		Vector vecVel = vecDir * 500.0f;
+		MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pev->origin);
+		WRITE_BYTE(TE_USERTRACER);
+		WRITE_COORD(pev->origin.x);
+		WRITE_COORD(pev->origin.y);
+		WRITE_COORD(pev->origin.z);
+		WRITE_COORD(vecVel.x);
+		WRITE_COORD(vecVel.y);
+		WRITE_COORD(vecVel.z);
+		WRITE_BYTE(10);
+		WRITE_BYTE(5);
+		WRITE_BYTE(10);
+		MESSAGE_END();
+	}
 	// RE-bestaetigt: FUN_1000e4d0 ist bytegleich zu CBaseMonster::
 	// RadiusDamage(pevInflictor, pevAttacker, flDamage, ...), das den
 	// Radius intern als flDamage*2.5 berechnet - hier ueber die von
 	// CGrenade/CBaseMonster geerbte 5-Parameter-Ueberladung genutzt statt
 	// des freien ::RadiusDamage mit separatem Radius-Argument.
 	CBaseMonster::RadiusDamage(pev, VARS(pev->owner), pev->dmg, CLASS_NONE, DMG_BLAST);
-	UTIL_Remove(this);
+	// Retail: Effekte unsichtbar machen, velocity=0 und statt sofortigem
+	// Remove in den RocketSmokeThink-Nachlauf (smokering 0.2 -> 3.0) wechseln.
+	pev->effects |= EF_NODRAW;
+	pev->velocity = g_vecZero;
+	SetThink(&CVehicleTankRocket::RocketSmokeThink);
+	pev->nextthink = gpGlobals->time;
 }
 
 //=========================================================
@@ -1103,9 +1436,19 @@ void CVehicleTriggerTank::Spawn()
 
 void CVehicleTriggerTank::TouchTank(CBaseEntity* pOther)
 {
-	if (!FClassnameIs(pOther->pev, "vehicle_tank"))
+	// Retail TouchTank (0x1009fbf0): bei vehicle_tank auf den Fahrer
+	// aufloesen, dann Classify()==2 (CLASS_PLAYER) und gueltigen
+	// m_pVehicle-Handle des Spielers pruefen.
+	if (FClassnameIs(pOther->pev, "vehicle_tank"))
+	{
+		pOther = static_cast<CVehicleTank*>(pOther)->GetDriver();
+		if (!pOther)
+			return;
+	}
+	if (!pOther->IsPlayer() || pOther->Classify() != 2)
 		return;
-	if (pOther->Classify() != 2) // manned tank only, see CVehicleTank::Classify()
+	auto pPlayer = static_cast<CBasePlayer*>(pOther);
+	if (pPlayer->m_pVehicle == nullptr)
 		return;
 
 	SUB_UseTargets(this, USE_TOGGLE, 0);
@@ -1135,12 +1478,18 @@ void CVehicleTriggerTankGas::Spawn()
 
 void CVehicleTriggerTankGas::TouchTank(CBaseEntity* pOther)
 {
-	if (!FClassnameIs(pOther->pev, "vehicle_tank"))
+	if (FClassnameIs(pOther->pev, "vehicle_tank"))
+	{
+		pOther = static_cast<CVehicleTank*>(pOther)->GetDriver();
+		if (!pOther)
+			return;
+	}
+	if (!pOther->IsPlayer() || pOther->Classify() != 2)
 		return;
-
-	CVehicleTank* pTank = (CVehicleTank*)pOther;
-	if (!pTank->m_pDriver)
+	auto pDriver = static_cast<CBasePlayer*>(pOther);
+	if (pDriver->m_pVehicle == nullptr)
 		return;
+	CVehicleTank* pTank = static_cast<CVehicleTank*>(static_cast<CBaseEntity*>(pDriver->m_pVehicle));
 
 	pTank->m_iFuelState = 0;
 	pTank->SendTankState(2);
@@ -1173,7 +1522,14 @@ void CVehicleTriggerTankShell::Spawn()
 
 void CVehicleTriggerTankShell::TouchShell(CBaseEntity* pOther)
 {
-	if (!FClassnameIs(pOther->pev, "vehicle_tank_shell") && !FClassnameIs(pOther->pev, "vehicle_tank_rocket"))
+	// Retail TouchShell (0x1009f9e0): leitet den Einschlag an die Munition
+	// weiter (ShellTouch bzw. RocketTouch) UND loest danach das Kartenziel
+	// aus, bevor sich der Trigger entfernt.
+	if (FClassnameIs(pOther->pev, "vehicle_tank_shell"))
+		static_cast<CVehicleTankShell*>(pOther)->ShellTouch(this);
+	else if (FClassnameIs(pOther->pev, "vehicle_tank_rocket"))
+		static_cast<CVehicleTankRocket*>(pOther)->RocketTouch(this);
+	else
 		return;
 
 	SUB_UseTargets(this, USE_TOGGLE, 0);
@@ -1234,4 +1590,10 @@ void CVehicleTankBSP::Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYP
 			return;
 		}
 	}
+}
+
+extern void DbgTankDismount(CBaseEntity* pTank)
+{
+	if (pTank && FClassnameIs(pTank->pev, "vehicle_tank"))
+		static_cast<CVehicleTank*>(pTank)->Dismount();
 }

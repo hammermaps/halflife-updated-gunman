@@ -1691,6 +1691,42 @@ void V_CalcSpectatorRefdef(struct ref_params_s* pparams)
 
 
 
+/*
+==================
+V_SyncViewModelAttachment
+==================
+*/
+// Retail Beamgun haengt das Strahl-Ende per BEAM_ENTPOINT/SetEndAttachment(1)
+// an Attachment 0 des Viewmodels (v_beam.mdl). Xash setzt in CL_LinkPlayers
+// alle Attachments der lokalen Spieler-Entity auf ent->origin. Der Client
+// kopiert deshalb das vom Studio-Renderer (R_RunViewmodelEvents) berechnete
+// Viewmodel-Attachment 0 vor dem Szene-Rendering auf den lokalen Spieler;
+// das kostet einen Frame Latenz und folgt trotzdem Bobbing/Recoil exakt.
+static void V_SyncViewModelAttachment()
+{
+	cl_entity_t* pLocal = gEngfuncs.GetLocalPlayer();
+	cl_entity_t* pView = gEngfuncs.GetViewModel();
+	if (!pLocal || !pView || !pView->model)
+		return;
+
+	const Vector& vecAttach = pView->attachment[0];
+	if (vecAttach.x == 0.0f && vecAttach.y == 0.0f && vecAttach.z == 0.0f)
+		return;
+
+	VectorCopy(vecAttach, pLocal->attachment[0]);
+
+	static float s_flLastAttachLog = -1.0f;
+	const float flNow = gEngfuncs.GetClientTime();
+	if (CVAR_GET_FLOAT("gm_info") > 1.0f &&
+		(s_flLastAttachLog < 0.0f || flNow - s_flLastAttachLog > 0.5f))
+	{
+		s_flLastAttachLog = flNow;
+		gEngfuncs.Con_DPrintf("[beam] vm_attach=%.1f,%.1f,%.1f local=%.1f,%.1f,%.1f\n",
+			vecAttach.x, vecAttach.y, vecAttach.z,
+			pLocal->attachment[0][0], pLocal->attachment[0][1], pLocal->attachment[0][2]);
+	}
+}
+
 void DLLEXPORT V_CalcRefdef(struct ref_params_s* pparams)
 {
 	//	RecClCalcRefdef(pparams);
@@ -1707,6 +1743,7 @@ void DLLEXPORT V_CalcRefdef(struct ref_params_s* pparams)
 	else if (0 == pparams->paused)
 	{
 		V_CalcNormalRefdef(pparams);
+		V_SyncViewModelAttachment();
 	}
 
 	// Kamera-Ansichten (trigger_camera, SET_VIEW) umgehen den Engine-Shake: der Engine wendet

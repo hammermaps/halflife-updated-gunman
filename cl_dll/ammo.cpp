@@ -389,6 +389,30 @@ bool CHudAmmo::VidInit()
 	// Load sprites for buckets (top row of weapon menu)
 	m_HUD_bucket0 = gHUD.GetSpriteIndex("bucket1");
 	m_HUD_selection = gHUD.GetSpriteIndex("selection");
+	m_HUD_glowBracketLeft = gHUD.GetSpriteIndex("glow_bracketleft");
+	m_HUD_glowBracketRight = gHUD.GetSpriteIndex("glow_bracketright");
+	{
+		// Retail FUN_10024ef0: Waffenliste zeigt alle 9 Slots mit den
+		// glow_*-HUD-Sprites (640: 256x64) statt der kleinen weapon_*-Zellen.
+		static const char* const s_rgGlowNames[9] = {
+			"glow_knife", "glow_pistol", "glow_shotgun", "glow_minigun",
+			"glow_beamgun", "glow_dml", "glow_grenade", "glow_chemgun",
+			"glow_aicore"
+		};
+		static const char* const s_rgGlowNoNames[9] = {
+			"glow_knife_no", "glow_pistol_no", "glow_shotgun_no", "glow_minigun_no",
+			"glow_beamgun_no", "glow_dml_no", "glow_grenade_no", "glow_chemgun_no",
+			"glow_aicore_no"
+		};
+		for (int i = 0; i < 9; ++i)
+		{
+			m_HUD_glowWeapon[i] = gHUD.GetSpriteIndex(s_rgGlowNames[i]);
+			m_HUD_glowWeaponNo[i] = s_rgGlowNoNames[i]
+				? gHUD.GetSpriteIndex(s_rgGlowNoNames[i]) : m_HUD_glowWeapon[i];
+			if (m_HUD_glowWeaponNo[i] < 0)
+				m_HUD_glowWeaponNo[i] = m_HUD_glowWeapon[i];
+		}
+	}
 
 	ghsprBuckets = gHUD.GetSprite(m_HUD_bucket0);
 	giBucketWidth = gHUD.GetSpriteRect(m_HUD_bucket0).right - gHUD.GetSpriteRect(m_HUD_bucket0).left;
@@ -600,15 +624,27 @@ bool CHud::TestSetCustomOption(int iId, int iValue)
 
 	// Nur senden, wenn die aktive Waffe zu dem Eintrag passt: der Server wendet
 	// `cust_*` immer auf die gerade gehaltene Waffe an (client.cpp).
-	const char* pszKeyword = CustomKeywordForWeapon(
-		(g_iActiveWeaponId >= 0 && g_iActiveWeaponId < MAX_WEAPONS) ? gWR.GetWeapon(g_iActiveWeaponId)->szName : nullptr);
+	const char* pszWeapon = (g_iActiveWeaponId >= 0 && g_iActiveWeaponId < MAX_WEAPONS)
+		? gWR.GetWeapon(g_iActiveWeaponId)->szName : nullptr;
+	const char* pszKeyword = CustomKeywordForWeapon(pszWeapon);
 	if (!pszKeyword)
+	{
+		static int s_iNullKeyLogs = 0;
+		if (gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f && s_iNullKeyLogs++ < 3)
+			gEngfuncs.Con_Printf("[test] cust kein keyword: waffe=%s id=%d\n",
+				pszWeapon ? pszWeapon : "(leer)", g_iActiveWeaponId);
 		return false;
+	}
 
+	bool bFoundId = false;
 	for (int iPos = 0; iPos < MAX_WEAPON_POSITIONS; ++iPos)
 	{
 		WEAPON* p = gWR.GetWeaponSlot(9, iPos);
-		if (!p || p->iId != iId)
+		if (!p)
+			continue;
+		if (p->iId == iId)
+			bFoundId = true;
+		if (p->iId != iId)
 			continue;
 		if (strncmp(p->szName, "cust_", 5) != 0)
 			continue;
@@ -624,6 +660,13 @@ bool CHud::TestSetCustomOption(int iId, int iValue)
 
 		g_rgSliderValues[iId] = iValue;
 		return true;
+	}
+
+	{
+		static int s_iMissLogs = 0;
+		if (gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f && s_iMissLogs++ < 2)
+			gEngfuncs.Con_Printf("[test] cust miss: id=%d waffe=%s kw=%s slot9_id=%d\n",
+				iId, pszWeapon ? pszWeapon : "(leer)", pszKeyword, bFoundId ? 1 : 0);
 	}
 
 	return false;
@@ -936,7 +979,7 @@ bool CHudAmmo::MsgFunc_WeaponList(const char* pszName, int iSize, void* pbuf)
 	if (Weapon.iSlot < 0 || Weapon.iSlot >= MAX_WEAPON_SLOT_COUNT)
 		return 0;
 
-	if (Weapon.iSlotPos < 0 || Weapon.iSlotPos >= MAX_WEAPON_POSITIONS)
+	if (Weapon.iSlotPos < -1 || Weapon.iSlotPos >= MAX_WEAPON_POSITIONS)
 		return 0;
 
 	if (Weapon.iAmmoType < -1 || Weapon.iAmmoType >= MAX_AMMO_TYPES)
@@ -982,6 +1025,8 @@ static const char* CustomKeywordForWeapon(const char* pszWeapon)
 		{ "weapon_pistol", "gauss" },
 		{ "weapon_dml", "dml" },
 		{ "weapon_mule", "dml" },
+		{ "weapon_dmlGrenade", "dml" },
+		{ "weapon_dmlgrenade", "dml" },
 		{ "weapon_SPchemicalgun", "chem" },
 		{ "weapon_chemgun", "chem" },
 		{ "weapon_fists", "fists" },
@@ -1722,93 +1767,72 @@ bool CHudAmmo::DrawWList(float flTime)
 		return true;
 	}
 
-	// Retail presents the selected slot as a vertical list at the right edge.
-	// 320er-Symbole sind 80 px breit und werden in Rohpixeln gezeichnet; bei
-	// 1920 liegt das Retail-Symbol bei x 1699..1804, also ~48 px Rand bei 800.
-	// Der alte >640-Zweig (ScreenWidth-256) setzte die Liste ~130 px zu weit
-	// nach links (Messung 2026-11-30: Symbol bei x 544 statt 672).
-	const int x = ScreenWidth - 128;
-	int y = 40; // nicht an der Oberkante kleben
-	for (int iPos = 0; iPos < MAX_WEAPON_POSITIONS; ++iPos)
+	// Retail FUN_10024ef0:
+	// - gewaehlter Slot zuerst: glow_*-Halo gruen (0,255,0) additiv,
+	//   an x = ScreenWidth-0x100 / -0x80, y = slot*0x3c / slot*0x1e.
+	// - danach alle Slots 0..8: glow_*_no-Symbol (Detail) weiss additiv.
+	// - Klammern glow_bracketleft/right animiert (Frame 0..4, 0.1 s),
+	//   links x+0x1e (schmal +0x0d), rechts ScreenWidth-0x3c (-0x19).
+	const bool bWide = ScreenWidth >= 0x281;
+	const int iListX = ScreenWidth - (bWide ? 0x100 : 0x80);
+	const int iRowStep = bWide ? 0x3c : 0x1e;
+	const int iBracketFrame = ((int)(gHUD.m_flTime * 10.0f)) % 5;
+	const int iSelSlot = gpActiveSel->iSlot;
+
+	if (iSelSlot >= 0 && iSelSlot < 9 && m_HUD_glowWeapon[iSelSlot] >= 0)
 	{
-		WEAPON* p = gWR.GetWeaponSlot(slot, iPos);
+		const int iIdx = m_HUD_glowWeapon[iSelSlot];
+		const HSPRITE hHalo = gHUD.GetSprite(iIdx);
+		if (hHalo)
+		{
+			const Rect& rcHalo = gHUD.GetSpriteRect(iIdx);
+			SPR_Set(hHalo, 0, 255, 0);
+			SPR_DrawAdditive(0, iListX, iSelSlot * iRowStep, &rcHalo);
+		}
+	}
+
+	for (int iSlot = 0; iSlot < 9; ++iSlot)
+	{
+		WEAPON* p = (gpActiveSel->iSlot == iSlot) ? gpActiveSel : gWR.GetWeaponSlot(iSlot, 0);
 		if (!p || p->iId == 0)
+		{
+			// Testtreiber: gm_test_list >= 2 zeigt alle 9 Slots zum Bildabgleich.
+			if (gEngfuncs.pfnGetCvarFloat("gm_test_list") < 2.0f)
+				continue;
+			static WEAPON s_Dummy;
+			s_Dummy.iId = 1;
+			p = &s_Dummy;
+		}
+		const bool selected = (gpActiveSel == p);
+		const int iGlowIdx = m_HUD_glowWeaponNo[iSlot];
+		if (iGlowIdx < 0)
 			continue;
-
-		int r, g, b;
-		UnpackRGB(r, g, b, RGB_YELLOWISH);
-		const bool selected = gpActiveSel == p;
-		const bool activeSprite = selected && p->hActive != 0;
-		const Rect& rect = activeSprite ? p->rcActive : p->rcInactive;
-		const HSPRITE sprite = activeSprite ? p->hActive : p->hInactive;
-		if (!selected && !gWR.HasAmmo(p))
+		const HSPRITE hGlow = gHUD.GetSprite(iGlowIdx);
+		if (!hGlow)
+			continue;
+		const Rect& rc = gHUD.GetSpriteRect(iGlowIdx);
+		SPR_Set(hGlow, 255, 255, 255);
+		SPR_DrawAdditive(0, iListX, iSlot * iRowStep, &rc);
+		if (selected)
 		{
-			UnpackRGB(r, g, b, RGB_REDISH);
-			ScaleColors(r, g, b, 128);
-		}
-		else if (!selected)
-		{
-			ScaleColors(r, g, b, 192);
-		}
-
-		if (sprite != 0)
-		{
-			SPR_Set(sprite, r, g, b);
-			SPR_DrawAdditive(0, x, y, &rect);
-
-			// Auswahlmarkierung: Retail zeichnet zwei gruene Klammern
-			// (Sprite "selection" aus hud.txt), zentriert um das Symbol
-			// (Referenzbild 02-09-48). Nur wenn der Eintrag fehlt, bleiben
-			// die gezeichneten Eckwinkel als Rueckfall.
-			if (selected && m_HUD_selection >= 0)
+			int gr, gg, gb;
+			UnpackRGB(gr, gg, gb, RGB_GREENISH);
+			const int iLeft = iListX + (bWide ? 0x1e : 0x0d);
+			const int iRight = ScreenWidth - (bWide ? 0x3c : 0x19);
+			const int iY = iSlot * iRowStep;
+			if (m_HUD_glowBracketLeft >= 0)
 			{
-				const Rect& sel = gHUD.GetSpriteRect(m_HUD_selection);
-				// Diagnose (nur -dev): Groesse der Auswahlzelle einmal loggen.
-				static int iDbgSel = -1;
-				if (iDbgSel != m_HUD_selection)
-				{
-					iDbgSel = m_HUD_selection;
-					gEngfuncs.Con_DPrintf("[list] selection idx=%d sprite=%p rect=%d,%d..%d,%d icon=%d,%d\n",
-						m_HUD_selection, (void*)gHUD.GetSprite(m_HUD_selection),
-						sel.left, sel.top, sel.right, sel.bottom,
-						rect.right - rect.left, rect.bottom - rect.top);
-				}
-				const int iSelW = sel.right - sel.left;
-				const int iSelH = sel.bottom - sel.top;
-				int gr, gg, gb;
-				UnpackRGB(gr, gg, gb, RGB_GREENISH);
-				SPR_Set(gHUD.GetSprite(m_HUD_selection), gr, gg, gb);
-				SPR_DrawAdditive(0,
-					x + ((rect.right - rect.left) - iSelW) / 2,
-					y + ((rect.bottom - rect.top) - iSelH) / 2, &sel);
+				const Rect& rl = gHUD.GetSpriteRect(m_HUD_glowBracketLeft);
+				SPR_Set(gHUD.GetSprite(m_HUD_glowBracketLeft), gr, gg, gb);
+				SPR_DrawAdditive(iBracketFrame, iLeft, iY, &rl);
 			}
-			else if (selected)
+			if (m_HUD_glowBracketRight >= 0)
 			{
-				const int iLen = 6;
-				const int iThick = 2;
-
-				FillRGBA(x, y, iLen, iThick, r, g, b, 255);
-				FillRGBA(x, y, iThick, iLen, r, g, b, 255);
-
-				FillRGBA(x + (rect.right - rect.left) - iLen, y, iLen, iThick, r, g, b, 255);
-				FillRGBA(x + (rect.right - rect.left) - iThick, y, iThick, iLen, r, g, b, 255);
-
-				FillRGBA(x, y + (rect.bottom - rect.top) - iThick, iLen, iThick, r, g, b, 255);
-				FillRGBA(x, y + (rect.bottom - rect.top) - iLen, iThick, iLen, r, g, b, 255);
-
-				FillRGBA(x + (rect.right - rect.left) - iLen, y + (rect.bottom - rect.top) - iThick, iLen, iThick, r, g, b, 255);
-				FillRGBA(x + (rect.right - rect.left) - iThick, y + (rect.bottom - rect.top) - iLen, iThick, iLen, r, g, b, 255);
+				const Rect& rr = gHUD.GetSpriteRect(m_HUD_glowBracketRight);
+				SPR_Set(gHUD.GetSprite(m_HUD_glowBracketRight), gr, gg, gb);
+				SPR_DrawAdditive(iBracketFrame, iRight, iY, &rr);
 			}
 		}
-
-		const int iconWidth = rect.right - rect.left;
-		const int iconHeight = rect.bottom - rect.top;
-
-		// Kein Ammo-Balken mehr in der Liste: die Retail-Referenz
-		// (Bildschirmfoto 02-09-48) zeigt nur Symbole und die gruenen
-		// Auswahl-Klammern, keinen Balken. Der Balken lag zudem auf dem
-		// Symbol und schob die Zeilen auseinander.
-		y += iconHeight + 9 + (ScreenWidth > 640 ? 10 : 0);
 	}
 
 	return true;
@@ -1948,9 +1972,11 @@ static const char* ConfigTextForName(const char* pszName)
 
 // Retail-Panels Beam (FUN_1003dda0) und DML (FUN_1003db90) sind VGUI-Textlisten
 // (Schemes "Dml Title Text" = Label, "Dml Sel" = gewaehlte Zeile). Der Port
-// zeichnet Label und aktiven Wert als HUD-Text; Positionen aus dem Retail-Bild
-// 02-02-50 (754 px) auf 640er-Basis umgerechnet: Label x 28, Wert x 164,
-// Zeilen y 20/39/58/76. Der Port nutzt die HUD-Schrift statt Arial 20.
+// zeichnet Label und aktiven Wert als HUD-Text. Vermessung der Retail-
+// Ausschnitte: Beam 02-02-50 (Label x36, Wert x193) und DML 01-39-03
+// (Label x50, Wert x207) haben beide Spaltenabstand 157 px bei gleicher
+// Glyphenhoehe; der Port zeichnete 28/164 (136 px). Der Port nutzt die
+// HUD-Schrift statt Arial/Verdana 20.
 static void DrawConfigTextPanel(const char* const* ppszLabelNames,
 	const char* const* ppszOptions, const int* piIds, int iRows)
 {
@@ -1960,7 +1986,7 @@ static void DrawConfigTextPanel(const char* const* ppszLabelNames,
 	const bool bDbg = gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f;
 
 	const int iLabelX = 28;
-	const int iValueX = 164;
+	const int iValueX = iLabelX + 156;
 	const int iStep = gHUD.m_iFontHeight;
 	int iY = 20;
 
@@ -1979,9 +2005,12 @@ static void DrawConfigTextPanel(const char* const* ppszLabelNames,
 		const char* pszValue = pszOption ? ConfigTextForName(pszOption) : nullptr;
 
 		const bool bSel = (gpActiveSel && gpActiveSel != (WEAPON*)1 && gpActiveSel->iId == iId);
-		const int r = bSel ? 0 : 210;
+		// Retail 02-02-50/01-39-03: nicht gewaehlte Zeilen weiss, die
+		// gewaehlte Zeile kraeftig gruen (vorher alle Zeilen blassgruen
+		// 210/255/210, dadurch kein Kontrast zur gruenen Auswahl).
+		const int r = bSel ? 0 : 235;
 		const int g = 255;
-		const int b = bSel ? 0 : 210;
+		const int b = bSel ? 0 : 235;
 
 		if (pszLabel)
 			gHUD.DrawHudString(iLabelX, iY, iValueX - 4, pszLabel, r, g, b);
@@ -1999,6 +2028,22 @@ static void DrawConfigTextPanel(const char* const* ppszLabelNames,
 
 		iY += iStep;
 	}
+}
+
+static void DrawClippedHudSprite(HSPRITE hSprite, int x, int y, const Rect& rc,
+	int iClipWidth, int r, int g, int b)
+{
+	if (!hSprite || iClipWidth <= 0)
+		return;
+
+	Rect rcClip = rc;
+	const int iWidth = rc.right - rc.left;
+
+	if (iClipWidth < iWidth)
+		rcClip.right = rc.left + iClipWidth;
+
+	SPR_Set(hSprite, r, g, b);
+	SPR_DrawAdditive(0, x, y, &rcClip);
 }
 
 void CHudAmmo::DrawCustomizationPanel()
@@ -2059,7 +2104,7 @@ void CHudAmmo::DrawCustomizationPanel()
 		if (ScreenWidth > 1200)
 			iX += 100;
 
-		const int iStep = (ScreenWidth >= 640) ? 44 : 24;
+		const int iStep = (ScreenWidth >= 640) ? 30 : 16;
 		int iY = 0x36;
 
 		for (int i = 0; i < 4; ++i)
@@ -2093,69 +2138,116 @@ void CHudAmmo::DrawCustomizationPanel()
 			const Rect& rc = p->hInactive ? p->rcInactive : p->rcActive;
 			const bool bActive = (gpActiveSel == p);
 
-			// Retail faerbt je Regler (FUN_10025c30: Acid 0/160/0,
-			// Neut 0/0/255, Base 16/255/16); der gerade gewaehlte Regler
-			// wird orange gezeichnet. Das Label bleibt weiss, Balken und
-			// Zeiger tragen die Reglerfarbe.
+			// Retail-Referenz 02-03-37: lange Kapsel aus den drei 32-px-
+			// Vial-Stuecken (vial_e* leer = gelbe Kontur, vial_f* gefuellt =
+			// Reglerfarbe), Fuellstand anteilig zum Wert (1..4). Die
+			// bisherige Naeherung mit g_bar (10 kleine Becher) und
+			// g_slider/g_arrow traf die Bildvorlage sichtbar nicht.
+			// Farben aus dem Referenzbild gemessen: Acid gruen, Neutral
+			// blau, Base rot/salmon; PRESSURE ist eine gelbe Lineal-Leiste
+			// (chem_bar/hud_rule). Das frueher aus dem Dekompilat notierte
+			// Base=gruen widerspricht 02-03-37 (dort klar rot).
 			static const int s_rgChemColor[4][3] = {
-				{ 0, 160, 0 }, { 0, 0, 255 }, { 16, 255, 16 }, { 255, 160, 0 }
+				{ 0, 200, 0 }, { 30, 60, 240 }, { 240, 110, 90 }, { 230, 220, 90 }
 			};
+			static const char* const s_rgChemPieceFull[3] = { "vial_fl", "vial_fc", "vial_fr" };
+			static const char* const s_rgChemPieceEmpty[3] = { "vial_el", "vial_ec", "vial_er" };
+
 			const int iCr = s_rgChemColor[i][0];
 			const int iCg = s_rgChemColor[i][1];
 			const int iCb = s_rgChemColor[i][2];
+			static const int s_rgChemLabelOffsetsHigh[4] = { 94, 25, 89, 6 };
+			static const int s_rgChemLabelOffsetsLow[4] = { 43, 11, 39, 3 };
+			const int iLabelOffset = (ScreenWidth > 640)
+				? s_rgChemLabelOffsetsHigh[i] : s_rgChemLabelOffsetsLow[i];
+			// Die cgun-Labelzelle ist rechtsbuendig (Textenden bei x=165);
+			// Retail linksbuendig ab Kapselstart+72 px. Deshalb die jeweilige
+			// Text-Bounding-Box links an setzen.
+			const int iTextX = iX + ((ScreenWidth > 640) ? 72 : 36) - iLabelOffset;
+			// In 02-03-37 liegen die vier Zeilen ~30 px auseinander
+			// (nicht 44 px); der Labeltext beginnt ~72 px ab Kapselstart
+			// und liegt damit ueber dem gelben Endstueck der Kapsel.
+			const int iBarY = iY;
 
-			if (bActive)
-				SPR_Set(sprite, 255, 160, 0);
+			if (i < 3)
+			{
+				const int iFirst = gHUD.GetSpriteIndex(s_rgChemPieceEmpty[0]);
+
+				if (iFirst >= 0)
+				{
+					const Rect& rcFirst = gHUD.GetSpriteRect(iFirst);
+					const int iTileW = rcFirst.right - rcFirst.left;
+					const int iTileH = rcFirst.bottom - rcFirst.top;
+
+					// Leere Kapsel als gelbe Kontur
+					for (int k = 0; k < 3; ++k)
+					{
+						const int iIdx = gHUD.GetSpriteIndex(s_rgChemPieceEmpty[k]);
+
+						if (iIdx >= 0)
+						{
+							SPR_Set(gHUD.GetSprite(iIdx), 245, 190, 50);
+							SPR_DrawAdditive(0, iX + k * iTileW, iBarY, &gHUD.GetSpriteRect(iIdx));
+						}
+					}
+
+					// Gefuellter Anteil: Wert 1..4 -> 1/4..4/4 der Kapsel
+					int iVal = (s_rgChemIds[i] >= 0 && s_rgChemIds[i] < 48)
+						? g_rgSliderValues[s_rgChemIds[i]]
+						: 0;
+
+					if (iVal < 1)
+						iVal = 1;
+					if (iVal > 4)
+						iVal = 4;
+
+					int iFillW = (iTileW * 3 * iVal) / 4;
+
+					for (int k = 0; k < 3 && iFillW > 0; ++k)
+					{
+						const int iIdx = gHUD.GetSpriteIndex(s_rgChemPieceFull[k]);
+
+						if (iIdx >= 0)
+						{
+							const int iClip = V_min(iTileW, iFillW);
+
+							DrawClippedHudSprite(gHUD.GetSprite(iIdx), iX + k * iTileW,
+								iBarY, gHUD.GetSpriteRect(iIdx), iClip, iCr, iCg, iCb);
+						}
+
+						iFillW -= iTileW;
+					}
+
+					(void)iTileH;
+				}
+			}
 			else
-				SPR_Set(sprite, 255, 255, 255);
-
-			// Reihenfolge nach der Vermessung der Retail-Fotos
-			// (hud_referenz_vermessung_2026_11_15.md): Balken LINKS an der
-			// Panelkante, Text rechts daneben. Vorher stand das Label links.
-			const int iBarX = iX;
-			const int iBarY = iY + 2;
-			const int iTextX = iX + 160 + 6;
-			const int iBarIdx = gHUD.GetSpriteIndex("g_bar");
-			const int iSliderIdx = gHUD.GetSpriteIndex("g_slider");
-			const int iArrowIdx = gHUD.GetSpriteIndex("g_arrow");
-
-			if (iBarIdx >= 0)
 			{
-				SPR_Set(gHUD.GetSprite(iBarIdx), iCr, iCg, iCb);
-				SPR_DrawAdditive(0, iBarX, iBarY, &gHUD.GetSpriteRect(iBarIdx));
+				// PRESSURE: gelbe Lineal-Leiste (hud_rule/chem_bar) ueber
+				// die vier Kapselbreiten, Label liegt darueber.
+				const int iRuleIdx = gHUD.GetSpriteIndex("chem_bar");
+
+				if (iRuleIdx >= 0)
+				{
+					const Rect& rcRule = gHUD.GetSpriteRect(iRuleIdx);
+					const int iRuleW = rcRule.right - rcRule.left;
+
+					for (int k = 0; k < 4; ++k)
+					{
+						SPR_Set(gHUD.GetSprite(iRuleIdx), iCr, iCg, iCb);
+						SPR_DrawAdditive(0, iX + k * iRuleW, iY + 10, &rcRule);
+					}
+				}
 			}
 
-			if (iSliderIdx >= 0)
-			{
-				const int iVal = (s_rgChemIds[i] >= 0 && s_rgChemIds[i] < 48)
-					? g_rgSliderValues[s_rgChemIds[i]]
-					: 0;
-				const int iStepVal = (iVal > 1) ? V_min(4, iVal) - 1 : 0;
-				const int iPointerX = iBarX + (144 * iStepVal) / 3;
-
-				if (bActive)
-					SPR_Set(gHUD.GetSprite(iSliderIdx), 255, 160, 0);
-				else
-					SPR_Set(gHUD.GetSprite(iSliderIdx), 255, 255, 255);
-
-				SPR_DrawAdditive(0, iPointerX, iBarY - 4, &gHUD.GetSpriteRect(iSliderIdx));
-			}
-
-			if (iArrowIdx >= 0)
-			{
-				const Rect& rcArrow = gHUD.GetSpriteRect(iArrowIdx);
-				SPR_Set(gHUD.GetSprite(iArrowIdx), 255, 160, 0);
-				SPR_DrawAdditive(0, iBarX + 160 + 2, iBarY - 2, &rcArrow);
-			}
-
-			// Label rechts vom Balken (Sprite erneut setzen: die Aufrufe
-			// dazwischen haben Balken/Zeiger/Pfeil ausgewaehlt)
+			// Label rechts von der Kapsel (aktive Zeile in Reglerfarbe,
+			// sonst weiss); liegt wie im Foto ueber dem Kapsel-Endstueck.
 			if (bActive)
-				SPR_Set(sprite, 255, 160, 0);
+				SPR_Set(sprite, iCr, iCg, iCb);
 			else
-				SPR_Set(sprite, 255, 255, 255);
+				SPR_Set(sprite, 235, 235, 235);
 
-			SPR_DrawAdditive(0, iTextX, iY, &rc);
+			SPR_DrawAdditive(0, iTextX, iY - 4, &rc);
 
 			if (bDbg && gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f)
 			{
@@ -2209,6 +2301,24 @@ void CHudAmmo::DrawCustomizationPanel()
 			"explosive", "cluster", nullptr, nullptr
 		};
 		static const int s_rgDmlIds[4] = { 9, 10, 11, 12 };
+
+		// Retail 01-38-37/01-38-59: die separate Waffe weapon_dmlGrenade
+		// zeigt nur zwei Zeilen DETONATE/PAYLOAD (eigene Zeichenroutine
+		// FUN_100263a0), der Launcher weapon_dml vier Zeilen (FUN_100262c0).
+		if (0 == strcmp(m_pWeapon->szName, "weapon_dmlGrenade") ||
+			0 == strcmp(m_pWeapon->szName, "weapon_dmlgrenade"))
+		{
+			static const char* const s_rgDmlGrenLabels[2] = { "trigger", "payload" };
+			static const char* const s_rgDmlGrenOptions[2 * 4] = {
+				"impact", "proximity", "timed", "tripped",
+				"explosive", "cluster", nullptr, nullptr
+			};
+			static const int s_rgDmlGrenIds[2] = { 11, 12 };
+
+			DrawConfigTextPanel(s_rgDmlGrenLabels, s_rgDmlGrenOptions,
+				s_rgDmlGrenIds, 2);
+			return;
+		}
 
 		DrawConfigTextPanel(s_rgDmlLabels, s_rgDmlOptions, s_rgDmlIds, 4);
 		return;
@@ -2299,12 +2409,14 @@ void CHudAmmo::DrawCustomizationPanel()
 				s_iLastDbgMode = iMode;
 		}
 
-		// Aktiver Modus in der HUD-Farbe (Orange, wie die HUD-Ziffern im
-		// Referenzbild), die uebrigen Label-Sprites neutral weiss.
+		// Retail 01-46-01: die aktive Stufe ist weiss und deutlich heller
+		// (CHARGE mean 211, max 255), die uebrigen Labels grau (mean ~183);
+		// kein Orange. Das fruehere 255/160/0 kam aus der HUD-Ziffernfarbe
+		// und widerspricht dem Referenzbild.
 		if (iMode == i + 1)
-			SPR_Set(gHUD.GetSprite(idx), 255, 160, 0);
-		else
 			SPR_Set(gHUD.GetSprite(idx), 255, 255, 255);
+		else
+			SPR_Set(gHUD.GetSprite(idx), 200, 200, 200);
 
 		SPR_DrawAdditive(0, iBaseX + pOffsets[i], iY, &rc);
 

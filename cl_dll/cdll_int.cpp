@@ -269,6 +269,7 @@ void DLLEXPORT HUD_Frame(double time)
 	static int s_iTestFrame = 0;
 	static int s_iTestHold = 0;
 	static int s_iTestPhase = 0;
+	static int s_iPostReleaseTime = 0;
 	static bool s_bTestCvarReady = false;
 
 	GetClientVoiceMgr()->Frame(time);
@@ -364,14 +365,15 @@ void DLLEXPORT HUD_Frame(double time)
 			const int iValue = (pcvVal && pcvVal->string) ? atoi(pcvVal->string) : 1;
 
 			// Die Slot-9-Eintraege kommen erst mit den WeaponList-Nachrichten an,
-			// daher bis zu 10x alle 30 Frames versuchen.
-			if (s_iCustomTimer < s_iTestFrame && s_iCustomStep < 10)
+			// daher alle 30 Frames erneut versuchen (DML-Eintraege erscheinen
+			// spaeter als die Beamgun-Liste; 10 Versuche waren zu knapp).
+			if (s_iCustomTimer < s_iTestFrame && s_iCustomStep < 60)
 			{
 				if (gHUD.TestSetCustomOption(iId, iValue))
 				{
 					gEngfuncs.Con_Printf("[test] custom force: id=%d wert=%d (frame %d)\n",
 						iId, iValue, s_iTestFrame);
-					s_iCustomStep = 10;
+					s_iCustomStep = 60;
 				}
 				else
 				{
@@ -651,6 +653,19 @@ void DLLEXPORT HUD_Frame(double time)
 	if (flTestMode <= 0.0f)
 		return;
 
+	// Aufnahmen nach dem Loslassen: Taser-/Idle-Nachlaufer (z. B. Beamgun-
+	// Volley, ~0.8 s) endet nach dem Loslassen der Feuertaste.
+	if (s_iPostReleaseTime > 0)
+	{
+		if (gEngfuncs.pfnGetCvarFloat("gm_shot") > 0.0f && (s_iPostReleaseTime % 4) == 0)
+		{
+			gEngfuncs.pfnClientCmd("screenshot\n");
+			gEngfuncs.Con_Printf("[shot] post-release capture rem=%d frame=%d\n",
+				s_iPostReleaseTime, s_iTestFrame);
+		}
+		s_iPostReleaseTime--;
+	}
+
 	// Optionaler Anlauf: `gm_test_walk <Sekunden>` haelt +forward, damit der
 	// Spieler vor einer Wand steht, bevor geschossen wird (Nahkampf-Trace
 	// reicht nur 32 Einheiten).
@@ -732,7 +747,8 @@ void DLLEXPORT HUD_Frame(double time)
 	// die Flugbahn UND die Rotation (Huelse dreht sich) in der Bildserie
 	// sichtbar werden — ein Einzelbild sagt nichts ueber die Bewegungskurve.
 	if ((s_iTestHold == 2 || s_iTestHold == 4 || s_iTestHold == 6
-		|| s_iTestHold == 12 || s_iTestHold == 18 || s_iTestHold == 24)
+		|| s_iTestHold == 12 || s_iTestHold == 18 || s_iTestHold == 24
+		|| (s_iTestHold >= 28 && (s_iTestHold % 4) == 0))
 		&& gEngfuncs.pfnGetCvarFloat("gm_shot") > 0.0f)
 	{
 		gEngfuncs.pfnClientCmd("screenshot\n");
@@ -755,6 +771,7 @@ void DLLEXPORT HUD_Frame(double time)
 			gEngfuncs.pfnClientCmd("-attack\n");
 		// Alternative Waffe fuer den naechsten Durchlauf.
 		s_iTestPhase = 0;
+		s_iPostReleaseTime = 70; // ~1 s Nachlauf fuer Effekte nach dem Loslassen
 	}
 }
 

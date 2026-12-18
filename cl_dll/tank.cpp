@@ -101,7 +101,11 @@ bool CHudTankControl::Draw(float flTime)
 	DrawTankSprite(hitTop ? m_iBodyHitTR : m_iBodyTR, x + tile, y);
 	DrawTankSprite(hitBottom ? m_iBodyHitBL : m_iBodyBL, x, y + tile);
 	DrawTankSprite(hitBottom ? m_iBodyHitBR : m_iBodyBR, x + tile, y + tile);
-	DrawTankSprite(m_iTurret, x + tile + (lowRes ? 11 : 22), y + (lowRes ? 16 : 33), m_iTurretFrame);
+	// Retail-Referenz 01-47-23: der 80x80-Turm liegt zentriert ueber der
+	// 128x128-Wanne (x+22/y+33 hoch, x+11/y+16 niedrig). Der fruehere
+	// Zusatz `+ tile` schob den Turm um eine ganze Kachel nach rechts aus
+	// der Wanne heraus.
+	DrawTankSprite(m_iTurret, x + (lowRes ? 11 : 22), y + (lowRes ? 16 : 33), m_iTurretFrame);
 	return true;
 }
 
