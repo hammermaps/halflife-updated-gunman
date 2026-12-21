@@ -76,6 +76,7 @@
 #include "scriptevent.h"
 #include "saverestore.h"
 #include "weapons.h"
+#include "dbg_log.h"
 #include "decals.h"
 #include "UserMessages.h"
 
@@ -440,12 +441,34 @@ public:
 	bool Restore(CRestore& restore) override;
 	static TYPEDESCRIPTION m_SaveData[];
 
+	// Test-only hook for save/restore checks.
+	void DebugSetSaveFields(int status, float painTime, float distractedTime)
+	{
+		m_iEndbossStatusUpdate = status;
+		m_flPainTime = painTime;
+		m_flDistractedTime = distractedTime;
+	}
+
 private:
 	float m_flPainTime = 0; // Retail +0x2e0
 	float m_flDistractedTime = 0; // Retail +0x2e4
 	int m_iEndbossStatusUpdate = 7; // Retail +0x2e8
 };
 LINK_ENTITY_TO_CLASS(monster_gunner_friendly, CGunnerFriendly);
+
+// Test-only: set both Friendly-Gunner save fields from the server debug
+// command `dbg_gf_fields`; returns the number of entities touched.
+int DbgSetGunnerFriendlyFields(int status, float painTime, float distractedTime)
+{
+	int nTouched = 0;
+	CBaseEntity* pEntity = nullptr;
+	while ((pEntity = UTIL_FindEntityByClassname(pEntity, "monster_gunner_friendly")) != nullptr)
+	{
+		static_cast<CGunnerFriendly*>(pEntity)->DebugSetSaveFields(status, painTime, distractedTime);
+		++nTouched;
+	}
+	return nTouched;
+}
 
 TYPEDESCRIPTION CGunnerFriendly::m_SaveData[] =
 {
@@ -465,7 +488,11 @@ bool CGunnerFriendly::Restore(CRestore& restore)
 {
 	if (!CGunner::Restore(restore))
 		return false;
-	return restore.ReadFields("CFriendlyGunner", this, m_SaveData, ARRAYSIZE(m_SaveData));
+	const bool bResult = restore.ReadFields("CFriendlyGunner", this, m_SaveData, ARRAYSIZE(m_SaveData));
+	DBG_LOG("GUNNERFRIENDLY %d Restore ok=%d pain=%.2f distracted=%.2f status=%d",
+		ENTINDEX(edict()), bResult ? 1 : 0, m_flPainTime, m_flDistractedTime,
+		m_iEndbossStatusUpdate);
+	return bResult;
 }
 
 void CGunnerFriendly::Spawn()
@@ -914,9 +941,6 @@ void CGunner::RunAI()
 		(m_iVollyCount != 4 || gpGlobals->time - m_fTimeSinceLastVolly > 4.0f))
 	{
 		m_fTimeSinceLastVolly = gpGlobals->time;
-		--m_iVollyCount;
-		if (m_iVollyCount <= 0)
-			m_iVollyCount = 4;
 		FireRocket(3, true);
 	}
 }
@@ -1113,13 +1137,20 @@ void CGunner::FireRocket(int iAttachment, bool bRunAISalvo)
 	if (!m_hEnemy)
 		return;
 
+	// Retail slot 140 decrements the salvo counter before choosing the
+	// launch offset; the counter cycles 4,3,2,1 and is not random per shot.
+	--m_iVollyCount;
+	if (m_iVollyCount <= 0)
+		m_iVollyCount = 4;
+
 	Vector vecSrc, vecAngles;
 	GetAttachment(iAttachment, vecSrc, vecAngles);
 
 	// Retail randomizes the launch point in the gunner's local right/up axes:
-	// four choices at +/-10 units and one unchanged point.
+	// four choices at +/-10 units and one unchanged point. Retail selects the
+	// choice from the salvo counter, not RANDOM_LONG per shot.
 	UTIL_MakeVectors(pev->angles);
-	switch (RANDOM_LONG(0, 4) % 5)
+	switch (m_iVollyCount % 5)
 	{
 	case 0:
 		vecSrc = vecSrc + gpGlobals->v_right * 10.0f;

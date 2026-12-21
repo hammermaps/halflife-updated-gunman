@@ -21,6 +21,8 @@
 #include "monsters.h"
 #include "schedule.h"
 #include "soundent.h"
+#include "studio.h"
+#include "dbg_log.h"
 
 // For holograms, make them not solid so the player can walk through them
 #define SF_GENERICMONSTER_NOTSOLID 4
@@ -42,6 +44,18 @@ public:
 	bool CanPlaySentence(bool fDisregardState) override { return true; }
 	int ISoundMask() override;
 	void SetActivity(Activity NewActivity) override;
+	void PrescheduleThink() override;
+
+private:
+	// General's studio model (the 2-bodypart rebuild) keeps the maggot in
+	// bodygroup 1; submodel 0 is "blank", submodel 1 is "maggot".
+	// The retail German model merged it into one "studio" bodypart, so the
+	// bodygroup switch is only applicable when numbodyparts > 1.
+	bool m_bGeneral = false;
+	bool m_bGeneralHasMaggotBodygroup = false;
+	int m_iLastMaggotBodygroup = -1;
+	int m_iMaggotSequence[6] = {};
+	EHANDLE m_hDeadMaggot;
 };
 LINK_ENTITY_TO_CLASS(monster_generic, CGenericMonster);
 
@@ -178,6 +192,44 @@ void CGenericMonster::SetActivity(Activity NewActivity)
 	CBaseMonster::SetActivity(NewActivity);
 }
 
+void CGenericMonster::PrescheduleThink()
+{
+	if (!m_bGeneral)
+		return;
+
+	bool bHoldMaggot = false;
+	for (int i = 0; i < ARRAYSIZE(m_iMaggotSequence); ++i)
+	{
+		if (m_iMaggotSequence[i] >= 0 && pev->sequence == m_iMaggotSequence[i])
+		{
+			bHoldMaggot = true;
+			break;
+		}
+	}
+
+	const int iBodygroup = bHoldMaggot ? 1 : 0;
+	if (m_bGeneralHasMaggotBodygroup && iBodygroup != m_iLastMaggotBodygroup)
+	{
+		SetBodygroup(1, iBodygroup);
+		m_iLastMaggotBodygroup = iBodygroup;
+		DBG_LOG("GENERAL %d bodygroup1=%d sequence=%d", ENTINDEX(edict()), iBodygroup, pev->sequence);
+	}
+
+	// The map's dead_maggot prop is the floor placeholder. Once the
+	// General starts maggot#pickup, the model's internal maggot bodygroup
+	// takes over; hide the placeholder without touching the map entities.
+	if (m_iMaggotSequence[0] >= 0 && pev->sequence == m_iMaggotSequence[0] && !m_hDeadMaggot)
+	{
+		CBaseEntity* pDeadMaggot = UTIL_FindEntityByTargetname(nullptr, "dead_maggot");
+		if (pDeadMaggot)
+		{
+			m_hDeadMaggot = pDeadMaggot;
+			pDeadMaggot->pev->effects |= EF_NODRAW;
+			DBG_LOG("GENERAL %d hides dead_maggot #%d", ENTINDEX(edict()), ENTINDEX(pDeadMaggot->edict()));
+		}
+	}
+}
+
 //=========================================================
 // Spawn
 //=========================================================
@@ -186,6 +238,28 @@ void CGenericMonster::Spawn()
 	Precache();
 
 	SET_MODEL(ENT(pev), STRING(pev->model));
+
+	m_bGeneral = FStrEq(STRING(pev->model), "models/general.mdl");
+	if (m_bGeneral)
+	{
+		DBG_LOG("GENERIC %d model=%s general=1", ENTINDEX(edict()), STRING(pev->model));
+		studiohdr_t* pStudioHdr = (studiohdr_t*)GET_MODEL_PTR(ENT(pev));
+		m_bGeneralHasMaggotBodygroup = pStudioHdr != nullptr && pStudioHdr->numbodyparts > 1;
+		const char* pszMaggotSequences[] = {
+			"maggot#pickup", "maggot#idle", "maggot#fidget",
+			"maggot#scratch", "squish", "threat"};
+		for (int i = 0; i < ARRAYSIZE(m_iMaggotSequence); ++i)
+			m_iMaggotSequence[i] = LookupSequence(pszMaggotSequences[i]);
+
+		if (m_bGeneralHasMaggotBodygroup)
+		{
+			// Preserve the map's body value (`general` uses body 3 =
+			// maggot selected). Forcing 0 here hid the model's own maggot
+			// and was the reason the hands looked empty while the map
+			// prop stayed on the floor.
+			m_iLastMaggotBodygroup = GetBodygroup(1);
+		}
+	}
 
 	/*
 	if ( FStrEq( STRING(pev->model), "models/player.mdl" ) )

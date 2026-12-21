@@ -1361,6 +1361,16 @@ bool CHudAmmo::Draw(float flTime)
 	// Bildposition des Ziels — im Testbild (out/run/hud_custom640) waren
 	// dadurch zwei Fadenkreuze gleichzeitig zu sehen.
 
+	// Waehrend der Custom-Auswahl zeigt Retail nur das Panel und den gruenen
+	// Hinweis; das normale Ammo-HUD wuerde den Text unten links verdecken.
+	if (gpActiveSel && gpActiveSel != (WEAPON*)1)
+	{
+		DrawCustomizationPanel();
+		if (m_pWeapon)
+			DrawCustomizationHint(CustomKeywordForWeapon(m_pWeapon->szName));
+		return true;
+	}
+
 	// Draw Weapon Menu
 	DrawWList(flTime);
 
@@ -2046,6 +2056,29 @@ static void DrawClippedHudSprite(HSPRITE hSprite, int x, int y, const Rect& rc,
 	SPR_DrawAdditive(0, x, y, &rcClip);
 }
 
+void CHudAmmo::DrawCustomizationHint(const char* pszKeyword)
+{
+	// Retail 01-46-01 / 01-43-19: gruener vierzeiliger Hinweis unten links,
+	// nur solange die Custom-Auswahl aktiv ist. Die letzte Zeile haengt vom
+	// Waffenmodus ab: Gauss zeigt CHARGE MODE, die uebrigen Rapid-Fire-Waffen
+	// RAPID FIRE MODE. Weitere Modusnamen sind nicht belegt.
+	const bool bGauss = pszKeyword && 0 == strcmp(pszKeyword, "gauss");
+	const int iLineHeight = (ScreenHeight >= 600) ? 12 : 10;
+	const int iX = 2;
+	const int iYOffset = 140;
+	int iY = ScreenHeight - (4 * iLineHeight + iYOffset);
+
+	gHUD.DrawHudString(iX, iY, ScreenWidth, "PRESS YOUR WEAPON CUSTOMIZATION KEY", 0, 255, 0);
+	iY += iLineHeight;
+	gHUD.DrawHudString(iX, iY, ScreenWidth, "TO ACTIVATE YOUR CUSTOMIZING MENU.", 0, 255, 0);
+	iY += iLineHeight;
+	gHUD.DrawHudString(iX, iY, ScreenWidth, "PRESS YOUR NEXT OR PREVIOUS WEAPON", 0, 255, 0);
+	iY += iLineHeight;
+	gHUD.DrawHudString(iX, iY, ScreenWidth,
+		bGauss ? "KEYS TO SELECT CHARGE MODE." : "KEYS TO SELECT RAPID FIRE MODE.",
+		0, 255, 0);
+}
+
 void CHudAmmo::DrawCustomizationPanel()
 {
 	const bool bDbg = gEngfuncs.pfnGetCvarFloat("gm_info") > 0.0f;
@@ -2082,6 +2115,9 @@ void CHudAmmo::DrawCustomizationPanel()
 
 	if (!pszKeyword)
 		return;
+
+	// Hinweis wird im Draw-Pfad nach dem Panel gezeichnet, damit das
+	// Ammo-HUD ihn nicht ueberdeckt (siehe CHudAmmo::Draw).
 
 	// Chem-Panel (Retail FUN_10025c30, siehe findings/client/hud_referenzbilder:
 	// x-Formel aus der Bildbreite + 0xc3, y = 0x36, Zeilenschritt 44 px ab

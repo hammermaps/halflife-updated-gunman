@@ -546,6 +546,11 @@ void CHumanBase::Crouch()
 	pev->view_ofs = Vector(0, 0, 32);
 }
 
+void CHumanBase::Stand()
+{
+	m_fStanding = true;
+}
+
 //=========================================================
 // StartTask  (Retail @0x100aa2f0)
 //=========================================================
@@ -1249,75 +1254,40 @@ bool CHumanBase::MuzzleHasLineOfFire(const Vector& vecSrc)
 	return tr.flFraction == 1.0f || tr.pHit == m_hEnemy->edict();
 }
 
-// Retail-Slot 80 @0x100b0b30 (Bandit): Stehend/Geduckt und Waffenmodus ergeben sich aus freien Sichtlinien der
-// Muendungen. Die Muendungspositionen sind aus dem Dekompilat rekonstruiert (siehe MuzzlePosition).
+bool CHumanBase::ClearLineToEnemy(const Vector& vecSrc)
+{
+	TraceResult tr;
+	UTIL_TraceLine(vecSrc, m_hEnemy->BodyTarget(vecSrc), ignore_monsters, ignore_glass, edict(), &tr);
+	return tr.flFraction == 1.0f;
+}
+
+// Retail @0x100a8920 (generische HumanBase-Variante): ENEMY_OCCLUDED,
+// Distanz 4096, Dot 0.5, NoFriendlyFire, nicht-Player nur bis 64 Einheiten;
+// Crouch ab 800 Einheiten, sonst Stand. Bandit ueberschreibt dies mit 0x100b0b30.
 bool CHumanBase::CheckRangeAttack1(float flDot, float flDist)
 {
-	if (!InfiniteAmmo() && HasConditions(bits_COND_NO_AMMO_LOADED))
+	if (HasConditions(bits_COND_ENEMY_OCCLUDED))
 		return false;
-	if (flDist >= 4096.0f || flDot <= 0.1f)
+	if (flDist > 4096.0f)
+		return false;
+	if (flDot < 0.5f)
 		return false;
 	if (!NoFriendlyFire())
 		return false;
 	if (m_hEnemy == nullptr)
 		return false;
-
-	bool bOneClear = false;
-	TraceResult tr;
-
-	if (CanCrouch() && !(flDist <= 512.0f && m_fStanding))
-	{
-		// Geduckt: Muendungen 20 Einheiten tiefer.
-		Vector vecSrc = MuzzlePosition(0);
-		vecSrc.z -= 20.0f;
-		if (MuzzleHasLineOfFire(vecSrc))
-		{
-			m_iRollSide = 1;
-			bOneClear = true;
-		}
-		if (pev->weapons != 0x80)
-		{
-			vecSrc = MuzzlePosition(1);
-			vecSrc.z -= 20.0f;
-			if (MuzzleHasLineOfFire(vecSrc))
-			{
-				m_iRollSide = 2;
-				if (bOneClear)
-				{
-					m_fStanding = false;
-					return true;
-				}
-			}
-		}
-	}
-
-	// Stehend.
-	m_fStanding = true;
-	bOneClear = false;
-	if (MuzzleHasLineOfFire(MuzzlePosition(0)))
-	{
-		m_iRollSide = 1;
-		bOneClear = true;
-	}
-	if (pev->weapons == 0x80)
-		return bOneClear;
-
-	const Vector vecLeft = MuzzlePosition(1);
-	UTIL_TraceLine(vecLeft, m_hEnemy->BodyTarget(vecLeft), ignore_monsters, ignore_glass, edict(), &tr);
-	if (tr.flFraction != 1.0f && tr.pHit != m_hEnemy->edict())
-	{
-		if (!bOneClear)
-			return false;
-		pev->weapons = 1;
-		return true;
-	}
-
-	m_iRollSide = 1;
-	if (!bOneClear)
+	if (!m_hEnemy->IsPlayer() && flDist > 64.0f)
 		return false;
-	// Beide Seiten frei: meist einhaendig (0x40), selten beidhaendig (1).
-	pev->weapons = (tr.flFraction <= 512.0f && RANDOM_LONG(0, 99) >= 10) ? 0x40 : 1;
-	return true;
+
+	if (CanCrouch() && flDist >= 800.0f)
+	{
+		Crouch();
+		if (ClearLineToEnemy(GetGunPosition()))
+			return true;
+	}
+
+	Stand();
+	return ClearLineToEnemy(GetGunPosition());
 }
 
 // Retail @0x100a9cb0 (Basis-Ereignisse): 2 = Granate werfen (Wurfgeschwindigkeit aus CheckRangeAttack2), 3 = Granate fallen
@@ -1360,9 +1330,14 @@ void CHumanBase::HandleAnimEvent(MonsterEvent_t* pEvent)
 			CBaseMonster* pMonster = pHurt->MyMonsterPointer();
 			if (pMonster != nullptr)
 			{
+				// Retail @0x100a9ea8..0x100a9f71: TraceLine zwischen den
+				// BodyTarget-Punkten, Blutrichtung Opfer - eigener Koerper.
+				const Vector vecSource = BodyTarget(g_vecZero);
+				const Vector vecTarget = pMonster->BodyTarget(g_vecZero);
 				TraceResult trBleed;
-				UTIL_TraceLine(GetGunPosition(), pMonster->BodyTarget(GetGunPosition()), dont_ignore_monsters, edict(), &trBleed);
-				pMonster->TraceBleed(gSkillData.humanKickDamage, g_vecZero, &trBleed, DMG_SLASH);
+				UTIL_TraceLine(vecSource, vecTarget, dont_ignore_monsters, pev->pContainingEntity, &trBleed);
+				const Vector vecDir = (vecTarget - vecSource).Normalize();
+				pMonster->TraceBleed(gSkillData.humanKickDamage, vecDir, &trBleed, DMG_SLASH);
 				if (pMonster->IsAlive())
 					EMIT_SOUND_DYN(pMonster->edict(), CHAN_VOICE, "debris/bustflesh1.wav", 0.4f, 2.0f, 0, 120);
 			}

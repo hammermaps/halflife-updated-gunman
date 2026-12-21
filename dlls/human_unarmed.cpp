@@ -47,6 +47,7 @@
 #include "schedule.h"
 #include "weapons.h"
 #include "soundent.h"
+#include "dbg_log.h"
 
 class CFriendlyUnarmed : public CTalkMonster
 {
@@ -307,6 +308,9 @@ void CFriendlyUnarmed::SetYawSpeed()
 
 void CFriendlyUnarmed::FollowerUse(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value)
 {
+	DBG_LOG("UNARMED %d FollowerUse useTime=%.2f now=%.2f grp_use=%s",
+		ENTINDEX(edict()), m_useTime, gpGlobals->time,
+		m_szGrp[TLK_USE] ? m_szGrp[TLK_USE] : "none");
 	// Retail @ 0x100b0200 only observes the scripted-sentence use lock; it
 	// never enters CTalkMonster's generic follow/unfollow implementation.
 	if (m_useTime <= gpGlobals->time)
@@ -315,6 +319,8 @@ void CFriendlyUnarmed::FollowerUse(CBaseEntity* pActivator, CBaseEntity* pCaller
 
 void CFriendlyUnarmed::DeclineFollowing()
 {
+	DBG_LOG("UNARMED %d DeclineFollowing grp_use=%s",
+		ENTINDEX(edict()), m_szGrp[TLK_USE] ? m_szGrp[TLK_USE] : "none");
 	// Retail virtual slot +0x22c @ 0x100b0220. This is deliberately the
 	// configured use group, not the stock decline/follow response.
 	PlaySentence(m_szGrp[TLK_USE], 2.0f, VOL_NORM, ATTN_NORM);

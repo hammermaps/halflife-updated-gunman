@@ -109,6 +109,7 @@ public:
 	// Waffen-Custom-Panel oben links (Retail FUN_10026440): Stufen-Labels
 	// (pulse/charge/rapid/sniper) plus Schieber; derzeit nur Gauss belegt.
 	void DrawCustomizationPanel();
+	void DrawCustomizationHint(const char* pszKeyword);
 	bool MsgFunc_CurWeapon(const char* pszName, int iSize, void* pbuf);
 	bool MsgFunc_WeaponList(const char* pszName, int iSize, void* pbuf);
 	bool MsgFunc_AmmoX(const char* pszName, int iSize, void* pbuf);

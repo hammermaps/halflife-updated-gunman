@@ -63,7 +63,9 @@ public:
 	// CORRECTION (2026-09-05): missing SetYawSpeed() override, same
 	// root cause/fix as CFriendlyGunman (human_gunman.cpp) - see
 	// findings/open_items_audit_2026-09-05.md.
-	// Retail @0x100b25e0 (Slot 101)
+	// Retail @0x100b25e0 (Slot 101): Sprungtabelle
+	// 1 IDLE->120, 2 GUARD->180, 3 WALK->150, 4 RUN/15 TURN_LEFT/16 TURN_RIGHT->140,
+	// sonst 90. (Vorher waren WALK/RUN vertauscht und GUARD fehlte.)
 	void SetYawSpeed() override
 	{
 		switch (m_Activity)
@@ -71,12 +73,13 @@ public:
 		case ACT_IDLE:
 			pev->yaw_speed = 120;
 			break;
-		case ACT_WALK:
+		case ACT_GUARD:
 			pev->yaw_speed = 180;
 			break;
-		case ACT_RUN:
+		case ACT_WALK:
 			pev->yaw_speed = 150;
 			break;
+		case ACT_RUN:
 		case ACT_TURN_LEFT:
 		case ACT_TURN_RIGHT:
 			pev->yaw_speed = 140;
@@ -335,17 +338,24 @@ void CHumanScientist::HandleAnimEvent(MonsterEvent_t* pEvent)
 		CBaseEntity* pHurt = CheckTraceHullAttack(64, 10, DMG_SLASH);
 		if (pHurt)
 		{
-			pHurt->pev->punchangle.x = (float)(RANDOM_LONG(0, 7) - 4);
+			// Retail @0x100b26d9..0x100b271d: erst z, dann x (RANDOM_LONG(0,7)-4).
 			pHurt->pev->punchangle.z = (float)(RANDOM_LONG(0, 7) - 4);
+			pHurt->pev->punchangle.x = (float)(RANDOM_LONG(0, 7) - 4);
 
 			// Retail: bei Monstern Blutspur (Slot 15) und, wenn das Opfer lebt, Ton (Slot 137 @0x100b29d0).
 			// Der Schaden fuer TraceBleed ist das Skill-Global 0x10136f4c = sk_xenomemelee_d (Init 0x1001ebc0).
 			CBaseMonster* pMonster = pHurt->MyMonsterPointer();
 			if (pMonster != nullptr)
 			{
+				// Retail @0x100b2733..0x100b27d5: TraceLine zwischen den
+				// beiden BodyTarget-Punkten, danach Richtung =
+				// Opfer-BodyTarget - eigenes BodyTarget, normalisiert.
+				const Vector vecSource = BodyTarget(g_vecZero);
+				const Vector vecTarget = pMonster->BodyTarget(g_vecZero);
 				TraceResult trBleed;
-				UTIL_TraceLine(GetGunPosition(), pMonster->BodyTarget(GetGunPosition()), dont_ignore_monsters, edict(), &trBleed);
-				pMonster->TraceBleed(gSkillData.xenomeMeleeDamage, g_vecZero, &trBleed, DMG_SLASH);
+				UTIL_TraceLine(vecSource, vecTarget, dont_ignore_monsters, pev->pContainingEntity, &trBleed);
+				const Vector vecDir = (vecTarget - vecSource).Normalize();
+				pMonster->TraceBleed(gSkillData.xenomeMeleeDamage, vecDir, &trBleed, DMG_SLASH);
 				if (pMonster->IsAlive())
 					EMIT_SOUND_DYN(pMonster->edict(), CHAN_VOICE, "debris/bustflesh1.wav", 0.3f, 2.0f, 0, 110);
 			}
@@ -353,7 +363,9 @@ void CHumanScientist::HandleAnimEvent(MonsterEvent_t* pEvent)
 		break;
 	}
 	default:
-		CBaseMonster::HandleAnimEvent(pEvent);
+		// Retail @0x100b2816 ruft 0x100a9cb0 = CHumanBase::HandleAnimEvent
+		// (Basisereignisse 2/3/4: Granate/Tritt), nicht CBaseMonster direkt.
+		CHumanBase::HandleAnimEvent(pEvent);
 		break;
 	}
 }

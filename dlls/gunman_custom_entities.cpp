@@ -616,21 +616,21 @@ private:
 	int m_iActive = 0; // also doubles as the "spritestartstate" initial value
 	int m_iSpriteCount = 1;
 	int m_iSpriteFreq = 1; // tenths of a second between spews
-	float m_flSpriteX = 0;
-	float m_flSpriteY = 0;
+	Vector m_vecDir = Vector(0, 0, 0); // sprite point / direction target
 };
 LINK_ENTITY_TO_CLASS(entity_spritegod, CSpriteGod);
 
 TYPEDESCRIPTION CSpriteGod::m_SaveData[] =
 	{
-		DEFINE_FIELD(CSpriteGod, m_iszSpriteName, FIELD_STRING),
-		DEFINE_FIELD(CSpriteGod, m_iszTargetEnt, FIELD_STRING),
+		// Retail save table @0x10124700: 5 ints, one FIELD_VECTOR, 2 strings.
 		DEFINE_FIELD(CSpriteGod, m_iSpriteNoise, FIELD_INTEGER),
 		DEFINE_FIELD(CSpriteGod, m_iSpriteSpeed, FIELD_INTEGER),
 		DEFINE_FIELD(CSpriteGod, m_iActive, FIELD_INTEGER),
 		DEFINE_FIELD(CSpriteGod, m_iSpriteCount, FIELD_INTEGER),
 		DEFINE_FIELD(CSpriteGod, m_iSpriteFreq, FIELD_INTEGER),
-		DEFINE_FIELD(CSpriteGod, m_flSpriteX, FIELD_FLOAT),
+		DEFINE_FIELD(CSpriteGod, m_vecDir, FIELD_VECTOR),
+		DEFINE_FIELD(CSpriteGod, m_iszSpriteName, FIELD_STRING),
+		DEFINE_FIELD(CSpriteGod, m_iszTargetEnt, FIELD_STRING),
 	};
 
 IMPLEMENT_SAVERESTORE(CSpriteGod, CBaseEntity);
@@ -651,12 +651,14 @@ void CSpriteGod::Spawn()
 
 	SET_MODEL(ENT(pev), "models/null.mdl");
 	pev->takedamage = DAMAGE_NO;
+	pev->fov = 0; // Retail Spawn @0x100680d0 writes pev+0x16c = 0
 	pev->effects |= EF_NODRAW;
 	pev->movetype = MOVETYPE_NONE;
 	pev->solid = SOLID_NOT;
 	UTIL_SetSize(pev, g_vecZero, g_vecZero);
 	UTIL_SetOrigin(pev, pev->origin); // Retail Spawn @0x100680d0
 
+	SetTouch(nullptr); // Retail Spawn @0x100680d0 clears the touch callback
 	SetThink(&CSpriteGod::SpewEvent);
 	pev->nextthink = gpGlobals->time + 0.1;
 }
@@ -695,12 +697,12 @@ bool CSpriteGod::KeyValue(KeyValueData* pkvd)
 	}
 	else if (FStrEq(pkvd->szKeyName, "spritex"))
 	{
-		m_flSpriteX = atof(pkvd->szValue);
+		m_vecDir.x = atof(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "spritey"))
 	{
-		m_flSpriteY = atof(pkvd->szValue);
+		m_vecDir.y = atof(pkvd->szValue);
 		return true;
 	}
 	else if (FStrEq(pkvd->szKeyName, "targetent"))
@@ -744,16 +746,23 @@ void CSpriteGod::SpewEvent()
 		// (dead/unreachable code in the original KeyValue - the third
 		// coordinate check compares against "spritex" a second time
 		// instead of "spritez"), so it's always treated as world Z=0.
-		vecDir = (Vector(m_flSpriteX, m_flSpriteY, 0) - pev->origin).Normalize();
+		vecDir = m_vecDir - pev->origin;
 	}
 	else
 	{
 		CBaseEntity* pTarget = UTIL_FindEntityByTargetname(NULL, STRING(m_iszTargetEnt));
 		if (pTarget)
-			vecDir = (pTarget->pev->origin - pev->origin).Normalize();
+			vecDir = pTarget->pev->origin - pev->origin;
 		else
 			vecDir = Vector(0, 0, 1);
 	}
+
+	// Retail SpewEvent @0x100684e0: a zero-length direction falls back
+	// to straight +Z instead of leaving a zero vector behind.
+	if (vecDir.Length() == 0)
+		vecDir = Vector(0, 0, 1);
+	else
+		vecDir = vecDir.Normalize();
 
 	MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pev->origin);
 	WRITE_BYTE(TE_SPRITE_SPRAY);

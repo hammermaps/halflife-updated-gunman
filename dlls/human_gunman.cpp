@@ -32,6 +32,7 @@
 #include "defaultai.h"
 #include "weapons.h"
 #include "soundent.h"
+#include "dbg_log.h"
 #include "player.h"
 
 #define GUNMAN_AE_SHOOT 1
@@ -384,6 +385,9 @@ void CFriendlyGunman::SetYawSpeed()
 
 void CFriendlyGunman::FollowerUse(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value)
 {
+	DBG_LOG("GUNMAN %d FollowerUse useTime=%.2f now=%.2f grp_use=%s",
+		ENTINDEX(edict()), m_useTime, gpGlobals->time,
+		m_szGrp[TLK_USE] ? m_szGrp[TLK_USE] : "none");
 	// Retail CFriendlyGunman::FollowerUse @ 0x100af550 does not enter the
 	// generic StartFollowing/StopFollowing path. After the normal use-time
 	// gate it dispatches its virtual DeclineFollowing slot.
@@ -393,6 +397,8 @@ void CFriendlyGunman::FollowerUse(CBaseEntity* pActivator, CBaseEntity* pCaller,
 
 void CFriendlyGunman::DeclineFollowing()
 {
+	DBG_LOG("GUNMAN %d DeclineFollowing grp_use=%s",
+		ENTINDEX(edict()), m_szGrp[TLK_USE] ? m_szGrp[TLK_USE] : "none");
 	// Retail virtual slot +0x22c @ 0x100af570 plays the configured use group.
 	PlaySentence(m_szGrp[TLK_USE], 2.0f, VOL_NORM, ATTN_NORM);
 }

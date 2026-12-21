@@ -48,6 +48,10 @@ bool g_bDbgCamTrack = false;
 #include "customentity.h"
 #include "weapons.h"
 #include "weaponinfo.h"
+#include "human_base.h"
+
+// Test-only hook implemented in rust4a_misc.cpp.
+int DbgSetGunnerFriendlyFields(int status, float painTime, float distractedTime);
 #include "schedule.h"
 #include "usercmd.h"
 #include "netadr.h"
@@ -616,6 +620,32 @@ static bool DbgFindFreeSpot(edict_t* pEntity, Vector& target)
 }
 
 // Use CMD_ARGV,  CMD_ARGV, and CMD_ARGC to get pointers the character string command.
+// Test-only: classes that really derive from CHumanBase. The broader
+// monster_human_* prefix also covers CHAssassin (CBaseMonster) and
+// CChopper (CBaseMonster), which must never be downcast here.
+static bool DbgIsHumanBaseClassname(const char* szClassname)
+{
+	if (szClassname == nullptr)
+		return false;
+
+	static const char* const kHumanBaseClasses[] =
+		{
+			"monster_human_bandit",
+			"monster_human_grunt",
+			"monster_human_demoman",
+			"monster_human_gunman",
+			"monster_human_scientist",
+			"monster_human_unarmed",
+		};
+
+	for (const char* szKnown : kHumanBaseClasses)
+	{
+		if (FStrEq(szClassname, szKnown))
+			return true;
+	}
+	return false;
+}
+
 void ClientCommand(edict_t* pEntity)
 {
 	const char* pcmd = CMD_ARGV(0);
@@ -1939,6 +1969,106 @@ void ClientCommand(edict_t* pEntity)
 		{
 			pMonster->ChangeSchedule(pMonster->GetScheduleOfType(atoi(CMD_ARGV(1))));
 		}
+	}
+	else if (FStrEq(pcmd, "dbg_base_range"))
+	{
+		// Testhilfe: ruft die generische CHumanBase::CheckRangeAttack1 explizit
+		// auf dem fokussierten Humanoiden auf (umgeht dessen Override).
+		if (0 == g_psv_cheats->value)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "usage: dbg_base_range (needs sv_cheats 1, use dbg_focus first)\n");
+			return;
+		}
+
+		CBaseEntity* pFocus = player->m_hDbgFocus;
+		if (pFocus != nullptr && !DbgIsHumanBaseClassname(STRING(pFocus->pev->classname)))
+			pFocus = nullptr;
+
+		if (pFocus == nullptr)
+		{
+			for (int i = 1; i < gpGlobals->maxEntities; ++i)
+			{
+				edict_t* pEdict = INDEXENT(i);
+				if (pEdict == nullptr || pEdict->free)
+					continue;
+				CBaseEntity* pEntityIt = CBaseEntity::Instance(pEdict);
+				if (pEntityIt != nullptr && pEntityIt->pev != nullptr &&
+					DbgIsHumanBaseClassname(STRING(pEntityIt->pev->classname)))
+				{
+					pFocus = pEntityIt;
+					break;
+				}
+			}
+		}
+		if (pFocus == nullptr)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "dbg_base_range: no CHumanBase monster found (use dbg_focus <monster_human_*>)\n");
+			return;
+		}
+
+		CHumanBase* pHuman = static_cast<CHumanBase*>(pFocus);
+
+		// Nur fuer den Test: Gegner auf den Spieler setzen, damit die generische
+		// Basis den Trace-Zweig tatsaechlich erreicht.
+		pHuman->m_hEnemy = player;
+		const bool bResult = pHuman->CHumanBase::CheckRangeAttack1(1.0f, 300.0f);
+		ClientPrint(pev, HUD_PRINTCONSOLE,
+			UTIL_VarArgs("dbg_base_range: result=%d view=%.0f\n",
+				bResult ? 1 : 0, pHuman->pev->view_ofs.z));
+	}
+	else if (FStrEq(pcmd, "dbg_use"))
+	{
+		// Testhilfe fuer Dialog-/Folge-Slots: ruft den Use-Callback des
+		// fokussierten NPCs auf; optional wird die Klasse direkt gesucht.
+		if (0 == g_psv_cheats->value)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "usage: dbg_use [classname] (needs sv_cheats 1, use dbg_focus first)\n");
+			return;
+		}
+
+		CBaseEntity* pTarget = player->m_hDbgFocus;
+		const char* szWantedClass = CMD_ARGC() > 1 ? CMD_ARGV(1) : nullptr;
+		if (pTarget == nullptr && szWantedClass != nullptr)
+		{
+			for (int i = 1; i < gpGlobals->maxEntities; ++i)
+			{
+				edict_t* pEdict = INDEXENT(i);
+				if (pEdict == nullptr || pEdict->free)
+					continue;
+				CBaseEntity* pEntityIt = CBaseEntity::Instance(pEdict);
+				if (pEntityIt != nullptr && pEntityIt->pev != nullptr &&
+					FStrEq(STRING(pEntityIt->pev->classname), szWantedClass))
+				{
+					pTarget = pEntityIt;
+					break;
+				}
+			}
+		}
+		if (pTarget == nullptr)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "dbg_use: no target (use dbg_focus or pass a classname)\n");
+			return;
+		}
+
+		const char* szClass = STRING(pTarget->pev->classname);
+		pTarget->Use(player, player, USE_TOGGLE, 0.0f);
+		ClientPrint(pev, HUD_PRINTCONSOLE, UTIL_VarArgs("dbg_use: %s\n", szClass));
+	}
+	else if (FStrEq(pcmd, "dbg_gf_fields"))
+	{
+		// Testhilfe: veraendert die drei Save-Felder aller Friendly-Gunner,
+		// damit ein save/load-Roundtrip mit Nicht-Default-Werten pruefbar ist.
+		if (0 == g_psv_cheats->value || CMD_ARGC() < 4)
+		{
+			ClientPrint(pev, HUD_PRINTCONSOLE, "usage: dbg_gf_fields <status> <painTime> <distractedTime> (needs sv_cheats 1)\n");
+			return;
+		}
+
+		const int nTouched = DbgSetGunnerFriendlyFields(atoi(CMD_ARGV(1)),
+			atof(CMD_ARGV(2)), atof(CMD_ARGV(3)));
+		ClientPrint(pev, HUD_PRINTCONSOLE,
+			UTIL_VarArgs("dbg_gf_fields: touched=%d status=%d pain=%.2f distracted=%.2f\n",
+				nTouched, atoi(CMD_ARGV(1)), atof(CMD_ARGV(2)), atof(CMD_ARGV(3))));
 	}
 	else if (FStrEq(pcmd, "closemenus"))
 	{

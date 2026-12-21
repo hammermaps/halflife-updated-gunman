@@ -95,14 +95,22 @@ public:
 	int MonsterProfile() override { return 3; } // retail slot 59
 	bool GetHeadshotGibBodygroup(int& group, int& value) override { group = 2; value = 4; return true; }
 	// Retail CheckRangeAttack1 calls the Bandit vtable entry at +0x23c
-	// before its crouched muzzle tests; that target is `xor eax,eax; ret`,
-	// so the crouched branch is unreachable for this class.
-	bool CanCrouch() override { return false; }
+	// (slot 143, @0x100b1a60) and that function returns true; the crouched
+	// muzzle branch is therefore reachable. (The port previously returned
+	// false here, which silently skipped the whole crouch path.)
+	bool CanCrouch() override { return true; }
 	void Spawn() override;
 	void Precache() override;
 	int Classify() override { return CLASS_ALIEN_MILITARY; }
 	int GetRollSide() override { return m_iRollSide; } // Retail Slot 144 @0x100b1a50
 	void SetYawSpeed() override;
+	bool CheckRangeAttack1(float flDot, float flDist) override;
+	// Retail Slot 140 @0x100b1ac0: m_fStanding=true, view_ofs.z=60.
+	void Stand() override
+	{
+		m_fStanding = true;
+		pev->view_ofs = Vector(0, 0, 60);
+	}
 	// BUG FIX (2026-09-05, live gameplay report): this NPC is commonly
 	// puppeted by scripted_sequence "waiting"/idle-pose loops across
 	// this project's maps (self-retriggering scripted_sequence chains
@@ -307,15 +315,19 @@ void CBanditGrunt::Precache()
 	UTIL_PrecacheOther("gauss_charged");
 }
 
+// Retail CBanditGrunt::SetYawSpeed @ 0x100b0f60: Sprungtabelle ueber
+// m_Activity (Aktivitaet 1..52). 100 fuer IDLE/RUN, 130 fuer WALK/TURN,
+// 120 fuer GUARD/Default, 80 fuer FLY, 20 fuer BIG_FLINCH/RANGE1/RANGE2/MELEE1.
 void CBanditGrunt::SetYawSpeed()
 {
-	// Retail CBanditGrunt::SetYawSpeed @ 0x100b0f60 uses authored turn
-	// rates per activity rather than the SDK's generic 70/90 fallback.
 	switch (m_Activity)
 	{
 	case ACT_IDLE:
 	case ACT_RUN:
 		pev->yaw_speed = 100;
+		break;
+	case ACT_GUARD:
+		pev->yaw_speed = 120;
 		break;
 	case ACT_WALK:
 	case ACT_TURN_LEFT:
@@ -323,14 +335,13 @@ void CBanditGrunt::SetYawSpeed()
 		pev->yaw_speed = 130;
 		break;
 	case ACT_FLY:
-	case ACT_GLIDE:
-		pev->yaw_speed = 20;
+		pev->yaw_speed = 80;
 		break;
+	case ACT_BIG_FLINCH:
 	case ACT_RANGE_ATTACK1:
 	case ACT_RANGE_ATTACK2:
 	case ACT_MELEE_ATTACK1:
-	case ACT_MELEE_ATTACK2:
-		pev->yaw_speed = 80;
+		pev->yaw_speed = 20;
 		break;
 	default:
 		pev->yaw_speed = 120;
@@ -468,6 +479,80 @@ Schedule_t* CBanditGrunt::GetSchedule()
 		return GetScheduleOfType(HB_SCHED_DRAW);
 
 	return CHumanBase::GetSchedule();
+}
+
+// Retail-Slot 81 @0x100b0b30 (Bandit): Stehend/Geduckt und Waffenmodus
+// ergeben sich aus freien Sichtlinien der Muendungen.
+bool CBanditGrunt::CheckRangeAttack1(float flDot, float flDist)
+{
+	DBG_LOG("BANDIT %d Range1 dist=%.0f dot=%.2f standing=%d crouch=%d view=%.0f",
+		ENTINDEX(edict()), flDist, flDot, m_fStanding ? 1 : 0,
+		CanCrouch() ? 1 : 0, pev->view_ofs.z);
+	if (!InfiniteAmmo() && HasConditions(bits_COND_NO_AMMO_LOADED))
+		return false;
+	if (flDist >= 4096.0f || flDot <= 0.1f)
+		return false;
+	if (!NoFriendlyFire())
+		return false;
+	if (m_hEnemy == nullptr)
+		return false;
+
+	bool bOneClear = false;
+	TraceResult tr;
+
+	if (CanCrouch() && !(flDist <= 512.0f && m_fStanding))
+	{
+		// Geduckt: Muendungen 20 Einheiten tiefer.
+		Vector vecSrc = MuzzlePosition(0);
+		vecSrc.z -= 20.0f;
+		if (MuzzleHasLineOfFire(vecSrc))
+		{
+			m_iRollSide = 1;
+			bOneClear = true;
+		}
+		if (pev->weapons != 0x80)
+		{
+			vecSrc = MuzzlePosition(1);
+			vecSrc.z -= 20.0f;
+			if (MuzzleHasLineOfFire(vecSrc))
+			{
+				m_iRollSide = 2;
+				if (bOneClear)
+				{
+					m_fStanding = false;
+					return true;
+				}
+			}
+		}
+	}
+
+	// Stehend.
+	m_fStanding = true;
+	bOneClear = false;
+	if (MuzzleHasLineOfFire(MuzzlePosition(0)))
+	{
+		m_iRollSide = 1;
+		bOneClear = true;
+	}
+	if (pev->weapons == 0x80)
+		return bOneClear;
+
+	const Vector vecLeft = MuzzlePosition(1);
+	UTIL_TraceLine(vecLeft, m_hEnemy->BodyTarget(vecLeft), ignore_monsters, ignore_glass, edict(), &tr);
+	if (tr.flFraction != 1.0f && tr.pHit != m_hEnemy->edict())
+	{
+		if (!bOneClear)
+			return false;
+		pev->weapons = 1;
+		return true;
+	}
+
+	m_iRollSide = 1;
+	if (!bOneClear)
+		return false;
+	// Beide Seiten frei: meist einhaendig (0x40), selten beidhaendig (1).
+	pev->weapons = (tr.flFraction <= 512.0f && RANDOM_LONG(0, 99) >= 10) ? 0x40 : 1;
+	return true;
 }
 
 bool CBanditGrunt::CheckMeleeAttack1(float flDot, float flDist)
@@ -688,9 +773,15 @@ void CBanditGrunt::Melee()
 	CBaseMonster* pMonster = pHurt->MyMonsterPointer();
 	if (pMonster != nullptr)
 	{
+		// Retail @0x100b151e..0x100b15e7: TraceLine zwischen den beiden
+		// BodyTarget-Punkten, Richtung = Opfer-BodyTarget - eigenes
+		// BodyTarget (normalisiert); gleiches Muster wie Scientist-Nahkampf.
+		const Vector vecSource = BodyTarget(g_vecZero);
+		const Vector vecTarget = pMonster->BodyTarget(g_vecZero);
 		TraceResult trBleed;
-		UTIL_TraceLine(GetGunPosition(), pMonster->BodyTarget(GetGunPosition()), dont_ignore_monsters, edict(), &trBleed);
-		pMonster->TraceBleed(gSkillData.rustbitClawDamage, g_vecZero, &trBleed, DMG_SLASH);
+		UTIL_TraceLine(vecSource, vecTarget, dont_ignore_monsters, pev->pContainingEntity, &trBleed);
+		const Vector vecDir = (vecTarget - vecSource).Normalize();
+		pMonster->TraceBleed(gSkillData.rustbitClawDamage, vecDir, &trBleed, DMG_SLASH);
 		if (pMonster->IsAlive())
 			EMIT_SOUND_DYN(pMonster->edict(), CHAN_VOICE, "debris/bustflesh1.wav", 0.3f, 2.0f, 0, 110);
 	}

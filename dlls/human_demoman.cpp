@@ -91,6 +91,7 @@
 #include "gamerules.h"
 #include "effects.h"
 #include "human_base.h"
+#include "dbg_log.h"
 
 #define DEMOMAN_AE_ROCKET 1
 #define DEMOMAN_AE_MINE 3
@@ -430,7 +431,8 @@ public:
 	// monster couldn't turn toward its enemy at all. Same fix as
 	// CFriendlyGunman (human_gunman.cpp); see
 	// findings/open_items_audit_2026-09-05.md for the full story.
-	// Retail @0x100ad480 (Slot 101): Gehen/Drehen 130, Fliegen/Gleiten 20, Angriffe 80, sonst 100.
+	// Retail @0x100ad480 (Slot 101): Tabellenwerte: WALK/TURN 130, FLY/GLIDE 20,
+	// RANGE_ATTACK2/MELEE/RELOAD 80, RANGE_ATTACK1 und Rest 100.
 	void SetYawSpeed() override
 	{
 		switch (m_Activity)
@@ -444,10 +446,10 @@ public:
 		case ACT_GLIDE:
 			pev->yaw_speed = 20;
 			break;
-		case ACT_RANGE_ATTACK1:
 		case ACT_RANGE_ATTACK2:
 		case ACT_MELEE_ATTACK1:
 		case ACT_MELEE_ATTACK2:
+		case ACT_RELOAD:
 			pev->yaw_speed = 80;
 			break;
 		default:
@@ -730,6 +732,9 @@ void CDemoman::Precache()
 
 void CDemoman::HandleAnimEvent(MonsterEvent_t* pEvent)
 {
+	DBG_LOG("DEMOMAN %d HandleAnimEvent event=%d frame=%.1f seq=%d activity=%d yaw=%.0f enemy=%s",
+		ENTINDEX(edict()), pEvent->event, pev->frame, pev->sequence, m_Activity,
+		pev->yaw_speed, m_hEnemy ? STRING(m_hEnemy->pev->classname) : "none");
 	ALERT(at_aiconsole, "[demoev] event=%d anim=%d activity=%d\n",
 		pEvent->event, pev->sequence, m_Activity);
 

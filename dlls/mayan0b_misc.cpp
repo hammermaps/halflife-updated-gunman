@@ -679,12 +679,24 @@ public:
 		}
 		CBaseMonster::SetActivity(NewActivity);
 	}
+	bool Save(CSave& save) override;
+	bool Restore(CRestore& restore) override;
+	static TYPEDESCRIPTION m_SaveData[];
 
 private:
-	void FireRocket();
+	void FireRocket(float flDamage);
 	int m_iLastAttachment = 2;
 };
 LINK_ENTITY_TO_CLASS(monster_tank, CScriptedTank);
+
+TYPEDESCRIPTION CScriptedTank::m_SaveData[] =
+	{
+		// Port-only alternation state; keeps the cannon sequence stable
+		// across save/restore (Retail has no matching named save field).
+		DEFINE_FIELD(CScriptedTank, m_iLastAttachment, FIELD_INTEGER),
+	};
+
+IMPLEMENT_SAVERESTORE(CScriptedTank, CBaseMonster);
 
 void CScriptedTank::Spawn()
 {
@@ -727,34 +739,44 @@ void CScriptedTank::Precache()
 {
 	PrecacheModel("models/script_tank.mdl");
 	PrecacheSound("weapons/explode4.wav");
-	// Nachtrag 2026-09-06 (In-Game-Test via monster_zoo_test): der
-	// vorherige Pfad "tank/tank_engineidle.wav" existiert nicht -
-	// echter retail-Pfad ist "Tank/engineidle.wav" (Ordner
-	// gross geschrieben, kein "tank_"-Praefix beim Dateinamen).
-	PrecacheSound("Tank/engineidle.wav");
+	// Retail-String ist lowercase "tank/engineidle.wav"; der Payload
+	// enthaelt beide Schreibweisen, die Retail-Schreibweise ist hier
+	// massgeblich.
+	PrecacheSound("tank/engineidle.wav");
+	// Retail Precache @0x100a5be0 strings, in order:
+	// models/script_tank.mdl, weapons/explode4.wav,
+	// vehicle_tank_shell, monster_tank_rocket, tank/engineidle.wav.
+	UTIL_PrecacheOther("vehicle_tank_shell");
+	UTIL_PrecacheOther("monster_tank_rocket");
 }
 
 void CScriptedTank::HandleAnimEvent(MonsterEvent_t* pEvent)
 {
 	if (pEvent->event == 1 || pEvent->event == 2)
 	{
-		FireRocket();
+		// Retail 0x100a5c80: event 1 passes 300.0, event 2 passes 0
+		// to FireRocket; the value becomes pev->dmg on the rocket.
+		DBG_LOG("TANK %d event=%d FireRocket", ENTINDEX(edict()), pEvent->event);
+		FireRocket(pEvent->event == 1 ? 300.0f : 0.0f);
 		return;
 	}
 	CBaseMonster::HandleAnimEvent(pEvent);
 }
 
-void CScriptedTank::FireRocket()
+void CScriptedTank::FireRocket(float flDamage)
 {
 	// The model owns the fire timing. Alternate its two verified cannon
 	// attachments to preserve the safe, elevated launch origin.
 	Vector vecSrc, vecAnglesUnused;
 	GetAttachment(m_iLastAttachment, vecSrc, vecAnglesUnused);
+	DBG_LOG("TANK %d rocket attachment=%d damage=%.0f origin=(%.1f %.1f %.1f)",
+		ENTINDEX(edict()), m_iLastAttachment, flDamage, vecSrc.x, vecSrc.y, vecSrc.z);
 	m_iLastAttachment = (m_iLastAttachment == 2) ? 3 : 2;
 
 	CBaseEntity* pRocket = CBaseEntity::Create("monster_tank_rocket", vecSrc, pev->angles, edict());
 	if (pRocket)
 	{
+		pRocket->pev->dmg = flDamage;
 		UTIL_MakeVectors(pev->angles);
 		Vector vecDir = gpGlobals->v_forward;
 		pRocket->pev->velocity = vecDir * 400;
@@ -778,56 +800,54 @@ public:
 	static TYPEDESCRIPTION m_SaveData[];
 	void EXPORT RocketThink();
 	void EXPORT RocketTouch(CBaseEntity* pOther);
+	void EXPORT RocketSmokeThink();
 
 private:
 	CSprite* m_pFlame = nullptr;
-	int m_iFireBeam = 0; // Retail +0x274 (sprites/firebeam.spr)
-	int m_iWhiteBeam = 0; // Retail +0x27c (sprites/white2.spr)
+	EHANDLE m_hSmokeRing;
 };
 LINK_ENTITY_TO_CLASS(monster_tank_rocket, CScriptedTankRocket);
 
 TYPEDESCRIPTION CScriptedTankRocket::m_SaveData[] =
 	{
 		DEFINE_FIELD(CScriptedTankRocket, m_pFlame, FIELD_CLASSPTR),
+		DEFINE_FIELD(CScriptedTankRocket, m_hSmokeRing, FIELD_EHANDLE),
 	};
 
 IMPLEMENT_SAVERESTORE(CScriptedTankRocket, CGrenade);
 
 void CScriptedTankRocket::Precache()
 {
+	// Retail CScriptedTankRocket::Precache/Spawn string references:
+	// models/dmlrocket.mdl, sprites/flame.spr, sprites/part2.spr,
+	// sprites/smokering.spr, weapons/rocket1.wav,
+	// tank/firering.wav, ambience/flameburst1.wav.
+	// firebeam/white2/explosion4 are NOT referenced by this class
+	// (they belong to other projectile classes).
 	PrecacheModel("models/dmlrocket.mdl");
-	m_iFireBeam = PrecacheModel("sprites/firebeam.spr");
-	m_iWhiteBeam = PrecacheModel("sprites/white2.spr");
 	PrecacheModel("sprites/part2.spr");
-	PrecacheModel("sprites/explosion4.spr");
 	PrecacheModel("sprites/smokering.spr");
-	PrecacheSound("weapons/explode4.wav");
-	PrecacheSound("Tank/firering.wav");
+	PrecacheSound("weapons/rocket1.wav");
+	PrecacheSound("tank/firering.wav");
 	PrecacheSound("ambience/flameburst1.wav");
-	// Nachtrag 2026-09-06 (Live-Report mit Retail-Referenzscreenshot,
-	// siehe CAnimeRocket::Spawn() in rust4a_misc.cpp fuer die volle
-	// Begruendung): monster_tank_rocket's reale Precache-Liste
-	// (fgd_gap_closure.md) fuehrt "sprites/flame.spr" bereits explizit
-	// auf, zusammen mit demselben FUN_10015400-Anhaenge-Helfer wie
-	// CAnimeRocket - echter Mechanismus ist eine angehaengte additive
-	// env_sprite, kein TE_BEAMFOLLOW-Rauchschweif.
 	PrecacheModel("sprites/flame.spr");
 }
 
 void CScriptedTankRocket::Spawn()
 {
 	Precache();
+	DBG_LOG("TANKROCKET %d spawn owner=%d", ENTINDEX(edict()), pev->owner ? ENTINDEX(pev->owner) : 0);
 	pev->classname = MAKE_STRING("monster_tank_rocket");
 	SET_MODEL(ENT(pev), "models/dmlrocket.mdl");
 	UTIL_SetSize(pev, g_vecZero, g_vecZero);
 	pev->solid = SOLID_BBOX;
 	pev->gravity = 0.75f;
-	pev->movetype = MOVETYPE_FLY;
+	pev->movetype = MOVETYPE_TOSS; // Retail @0x100a47e0; Flying broke gravity arc.
 	SetTouch(&CScriptedTankRocket::RocketTouch);
 	SetThink(&CScriptedTankRocket::RocketThink);
 	pev->nextthink = gpGlobals->time + 0.1f;
 
-	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "Tank/firering.wav", 1.0f, 0.8f, 0, 100);
+	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "tank/firering.wav", 1.0f, 0.8f, 0, 100);
 
 	m_pFlame = CSprite::SpriteCreate("sprites/flame.spr", pev->origin, true);
 	if (m_pFlame)
@@ -837,33 +857,7 @@ void CScriptedTankRocket::Spawn()
 		m_pFlame->pev->framerate = 15.0f;
 		m_pFlame->SetAttachment(edict(), 0);
 	}
-	// Retail Spawn @0x100a47e0 (frisch dekompiliert 2026-10-31): zwei
-	// TE_BEAMFOLLOW-Schweife (firebeam: Leben 20, Breite 5, Farbe 224/224/100,
-	// Helligkeit 255; white2: Leben 9, Breite 1, weiss, Helligkeit 150) zusaetzlich
-	// zum angehaengten Flammen-Sprite; takedamage 0.
 	pev->takedamage = DAMAGE_NO;
-	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-	WRITE_BYTE(TE_BEAMFOLLOW);
-	WRITE_SHORT(entindex());
-	WRITE_SHORT(m_iFireBeam);
-	WRITE_BYTE(20);
-	WRITE_BYTE(5);
-	WRITE_BYTE(224);
-	WRITE_BYTE(224);
-	WRITE_BYTE(100);
-	WRITE_BYTE(255);
-	MESSAGE_END();
-	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-	WRITE_BYTE(TE_BEAMFOLLOW);
-	WRITE_SHORT(entindex());
-	WRITE_SHORT(m_iWhiteBeam);
-	WRITE_BYTE(9);
-	WRITE_BYTE(1);
-	WRITE_BYTE(255);
-	WRITE_BYTE(255);
-	WRITE_BYTE(255);
-	WRITE_BYTE(150);
-	MESSAGE_END();
 	pev->effects |= EF_LIGHT;
 	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "ambience/flameburst1.wav", 1.0f, 0.5f, 0, 100);
 }
@@ -901,10 +895,26 @@ void CScriptedTankRocket::RocketThink()
 
 void CScriptedTankRocket::RocketTouch(CBaseEntity* pOther)
 {
+	DBG_LOG("TANKROCKET %d touch %s", ENTINDEX(edict()), pOther ? STRING(pOther->pev->classname) : "world");
+	DBG_LOG("TANKROCKET %d dmg=%.0f radius=%.0f", ENTINDEX(edict()), pev->dmg, pev->dmg * 1.8f);
 	if (m_pFlame)
 	{
 		UTIL_Remove(m_pFlame);
 		m_pFlame = nullptr;
+	}
+
+	// Retail 0x100a4c00 compares the victim classname against the two
+	// tank parts and silently removes the rocket without an explosion.
+	if (pOther)
+	{
+		const char* pszClass = STRING(pOther->pev->classname);
+		if (pszClass && (!strcmp(pszClass, "vehicle_tank_turret") ||
+						 !strcmp(pszClass, "vehicle_tank_barrel")))
+		{
+			DBG_LOG("TANKROCKET %d absorbed by %s", ENTINDEX(edict()), pszClass);
+			UTIL_Remove(this);
+			return;
+		}
 	}
 
 	MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, pev->origin);
@@ -917,11 +927,92 @@ void CScriptedTankRocket::RocketTouch(CBaseEntity* pOther)
 	WRITE_BYTE(15);
 	WRITE_BYTE(TE_EXPLFLAG_NONE);
 	MESSAGE_END();
+
+	// Retail creates sprites/part2.spr at scale 7, 10 fps, additive,
+	// then advances its origin +16 units before the smoke burst.
+	CSprite* pBlast = CSprite::SpriteCreate("sprites/part2.spr", pev->origin, true);
+	if (pBlast)
+	{
+		pBlast->SetScale(7.0f);
+		pBlast->SetTransparency(kRenderTransAdd, 255, 255, 255, 255, kRenderFxNoDissipation);
+		pBlast->pev->framerate = 10.0f;
+		pBlast->pev->origin.z += 16.0f;
+		pBlast->pev->dmgtime = gpGlobals->time + 1.0f;
+		pBlast->SetThink(&CSprite::AnimateUntilDead);
+		pBlast->pev->nextthink = gpGlobals->time;
+	}
+
+	// Retail emits up to 30 randomized TE_SMOKE puffs around the blast.
+	for (int i = 0; i < 30; ++i)
+	{
+		Vector vecDir(RANDOM_FLOAT(-1.0f, 1.0f), RANDOM_FLOAT(-1.0f, 1.0f), RANDOM_FLOAT(-1.0f, 1.0f));
+		Vector vecPuff = pev->origin + vecDir * RANDOM_FLOAT(16.0f, 64.0f);
+		if (RANDOM_LONG(0, 199) < 100)
+			continue;
+
+		MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, vecPuff);
+		WRITE_BYTE(TE_SMOKE);
+		WRITE_COORD(vecPuff.x);
+		WRITE_COORD(vecPuff.y);
+		WRITE_COORD(vecPuff.z);
+		WRITE_SHORT(g_sModelIndexSmoke);
+		WRITE_BYTE(10);
+		WRITE_BYTE(5);
+		WRITE_BYTE(10);
+		MESSAGE_END();
+	}
+
 	// Nachtrag 2026-09-06 (Nutzerwunsch: Erschuetterung+Lichtblitz bei
 	// jeder Explosion, siehe util.h/UTIL_ExplosionEffects).
 	UTIL_ExplosionEffects(pev->origin, 250.0f);
 
-	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "weapons/explode4.wav", 1.0, ATTN_NORM, 0, 100);
-	::RadiusDamage(pev->origin, pev, VARS(pev->owner), 60, 250, CLASS_NONE, DMG_BLAST);
-	UTIL_Remove(this);
+	EMIT_SOUND_DYN(ENT(pev), CHAN_WEAPON, "weapons/rocket1.wav", 1.0, ATTN_NORM, 0, 100);
+	if (pev->dmg > 0.0f)
+	{
+		// Retail 0x100a4c00 only enters its additional radius block
+		// when the rocket's pev->dmg is non-zero. Event 1 (fire) uses
+		// 300.0; event 2 (fire2) passes 0, so its rocket has no extra
+		// area blast. Radius in the retail block is damage * 1.8.
+		::RadiusDamage(pev->origin, pev, VARS(pev->owner), pev->dmg, pev->dmg * 1.8f, CLASS_NONE, DMG_BLAST);
+	}
+
+	// Retail RocketTouch continues into a smoke-ring think instead of
+	// removing the rocket immediately (0x100a4c00 tail -> 0x100a54b0).
+	pev->effects |= EF_NODRAW;
+	pev->velocity = g_vecZero;
+	SetThink(&CScriptedTankRocket::RocketSmokeThink);
+	pev->nextthink = gpGlobals->time;
+}
+
+void CScriptedTankRocket::RocketSmokeThink()
+{
+	CSprite* pSmoke = static_cast<CSprite*>((CBaseEntity*)m_hSmokeRing);
+	if (!pSmoke)
+	{
+		pSmoke = CSprite::SpriteCreate("sprites/smokering.spr", pev->origin, false);
+		if (!pSmoke)
+		{
+			UTIL_Remove(this);
+			return;
+		}
+		m_hSmokeRing = pSmoke;
+		DBG_LOG("TANKROCKET %d smoke ring create scale=0.2", ENTINDEX(edict()));
+		pSmoke->SetScale(0.2f);
+		pSmoke->SetTransparency(kRenderTransAdd, 255, 255, 255, 255, kRenderFxNoDissipation);
+		pSmoke->pev->framerate = 14.0f;
+	}
+	else
+	{
+		// Retail: +0.2 per 0.1 s, remove at scale > 3.0.
+		pSmoke->SetScale(pSmoke->pev->scale + 0.2f);
+	}
+
+	pev->nextthink = gpGlobals->time + 0.1f;
+	if (pSmoke->pev->scale > 3.0f)
+	{
+		DBG_LOG("TANKROCKET %d smoke ring remove", ENTINDEX(edict()));
+		UTIL_Remove(pSmoke);
+		m_hSmokeRing = nullptr;
+		UTIL_Remove(this);
+	}
 }

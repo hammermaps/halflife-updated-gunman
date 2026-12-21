@@ -201,7 +201,7 @@ Vector CBaseMonster::ShootAtEnemy(const Vector& shootOrigin) { return g_vecZero;
 bool CBaseMonster::FacingIdeal() { return false; }
 bool CBaseMonster::FCanActiveIdle() { return false; }
 void CBaseMonster::CorpseFallThink() {}
-void CBaseMonster::MonsterInitDead() {}
+void CBaseMonster::MonsterInitDead(bool bSkipActivityReset) {}
 bool CBaseMonster::BBoxFlat() { return true; }
 bool CBaseMonster::GetEnemy() { return false; }
 void CBaseMonster::TraceAttack(entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult* ptr, int bitsDamageType) {}

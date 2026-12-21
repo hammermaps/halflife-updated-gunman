@@ -98,6 +98,8 @@ public:
 
 	// Retail-Slot 139 @0x100b1a70 (Bandit): geduckte Haltung (Augenhoehe 32).
 	virtual void Crouch();
+	// Retail-Slot 140 @0x100b1ac0 (Bandit): aufrechte Haltung (Augenhoehe 60).
+	virtual void Stand();
 	// Retail-Slot 142 @0x100b1cf0 (Bandit: false): Klasse kann Granaten/Raketen als Zweitangriff nutzen.
 	virtual bool CanFireRange2() { return false; }
 	// Retail-Slot 141 @0x100b1b10 (Bandit: false): unbegrenzte Munition, kein Nachladen.
@@ -131,6 +133,9 @@ protected:
 	// Modus 0 rechts (+10), Modus 1 links (-10), jeweils 54 ueber dem Ursprung; Mecha nutzt immer Modus 0.
 	Vector MuzzlePosition(int iMode);
 	bool MuzzleHasLineOfFire(const Vector& vecSrc);
+	// Generische 0x100a8920-Variante: Treffer zaehlt nur bei freier Linie
+	// (tr.flFraction == 1.0), nicht bei pHit == Enemy.
+	bool ClearLineToEnemy(const Vector& vecSrc);
 
 	static float s_flTalkWaitTime;
 	static int s_iQuestionStage; // Retail-Global @0x10142cc4 (Leerlauf-Frage/Antwort) // Retail-Global @0x101414e0
